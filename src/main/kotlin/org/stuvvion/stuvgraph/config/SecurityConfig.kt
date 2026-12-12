@@ -43,6 +43,7 @@ import reactor.core.publisher.Mono
 /**
  * Cadenas independientes:
  *  - rutas /api y /graphql → `Authorization: Bearer <cms_*|JWT de Management>`; no hay lecturas anónimas.
+ *  - rutas públicas de medios (/api/v1/public/media/…) → sin credencial, solo GET (redirección a S3 de archivos listos; id = UUID aleatorio).
  *  - /actuator/prometheus → basic (scraper).
  *  - resto → solo /actuator/health; todo lo demás denegado.
  */
@@ -64,6 +65,12 @@ class SecurityConfig {
             .authenticationManager(manager).httpBasic { }
             .authorizeExchange { it.anyExchange().hasRole("METRICS") }.build()
     }
+
+    @Bean @Order(0)
+    fun publicMediaChain(http: ServerHttpSecurity): SecurityWebFilterChain =
+        http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("/api/v1/public/media/**"))
+            .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .authorizeExchange { it.pathMatchers(HttpMethod.GET, "/api/v1/public/media/**").permitAll().anyExchange().denyAll() }.build()
 
     @Bean @Order(1)
     fun apiChain(

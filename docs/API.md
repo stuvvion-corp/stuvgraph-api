@@ -48,6 +48,22 @@ Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>`
 Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
 Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
 
+## Medios `/api/v1/media`
+Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR y superiores: todas; VIEWER: lectura). Los archivos van directo a un bucket S3 privado; la API no transporta bytes.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| POST | `/media/uploads` | `{fileName, mimeType, size, folder?, title?}` → crea el medio `pending` y devuelve `meta.upload = {method:"PUT", url, headers, expiresAt}` (10 min) |
+| PUT | `meta.upload.url` (S3) | El cliente sube el archivo con exactamente las cabeceras `headers` |
+| POST | `/media/{id}/complete` | Verifica en S3 tamaño y tipo; si no coinciden borra el objeto y responde 422. Queda `ready` y emite `media.uploaded` |
+| GET | `/media` | `filter[folder]`, `filter[search]`, `page[number]`, `page[size]` |
+| GET | `/media/folders` | Carpetas usadas |
+| GET/PATCH/DELETE | `/media/{id}` | Ver / cambiar `folder`, `title`, `alt` (`{"es": "..."}`) / borrar (emite `media.deleted`) |
+| GET | `/public/media/{id}/{fileName}` | **Sin credencial**: 302 a una URL temporal de S3 (1 h). Es la `url` estable de cada medio |
+
+Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/json, mp4/webm, audio mpeg/ogg/wav. SVG se descarga como adjunto (no se ejecuta en el navegador). Tamaño máximo `MEDIA_MAX_BYTES` (50 MB por defecto). Las subidas sin completar se borran tras 1 día.
+Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.
+
 ## GraphQL `/graphql`
 Esquema en `src/main/resources/graphql/schema.graphqls`. Consultas: `contentLocales`, `contentTypes`, `contentType`, `entries`, `entry`, `entryVersions`, `semanticSearch`; `Entry.references(field)` y `Entry.related`. Mutaciones de contenido (`createEntry`, `updateEntry`, `publishEntry`, `setEntryStatus`, `restoreEntryVersion`, `deleteEntry`, `createContentType`, `updateContentType`) y de IA (`aiGenerate`, `aiGenerateEntry`, `aiRewrite`, `aiTranslate`, `aiSeo`, `aiProposeContentType`). Profundidad ≤ 12, complejidad ≤ 200, introspección desactivada en producción (`GRAPHQL_INTROSPECTION=false`). Los errores llevan `extensions.code` igual que REST.
 

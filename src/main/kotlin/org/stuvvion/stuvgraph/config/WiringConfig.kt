@@ -59,6 +59,17 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
 import org.stuvvion.stuvgraph.webhooks.application.WebhookFanoutHandler
 import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
 import org.stuvvion.stuvgraph.webhooks.application.WebhookService
+import java.net.URI
+import org.stuvvion.stuvgraph.media.adapter.input.scheduler.MediaScheduler
+import org.stuvvion.stuvgraph.media.adapter.output.persistence.R2dbcAssetRepository
+import org.stuvvion.stuvgraph.media.adapter.output.s3.S3MediaStorage
+import org.stuvvion.stuvgraph.media.application.AssetRepository
+import org.stuvvion.stuvgraph.media.application.MediaService
+import org.stuvvion.stuvgraph.media.application.MediaStorage
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.s3.S3AsyncClient
+import software.amazon.awssdk.services.s3.S3Configuration
+import software.amazon.awssdk.services.s3.presigner.S3Presigner
 @Configuration
 @EnableScheduling
 class WiringConfig {
@@ -138,6 +149,28 @@ class WiringConfig {
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
     ) = WebhookService(webhooks, deliveries, cipher, dispatcher, allowInternalTargets = allowPrivate)
     @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
+
+    // ---- Medios (S3 privado; rol IAM de la instancia). Sin bucket configurado, las rutas de medios responden 503.
+    @Bean fun mediaStorage(
+        @Value("\${stuvgraph.media.bucket:}") bucket: String,
+        @Value("\${stuvgraph.media.region:us-east-1}") region: String,
+        @Value("\${stuvgraph.media.endpoint:}") endpoint: String,
+    ): MediaStorage {
+        if (bucket.isBlank()) return S3MediaStorage(null, null, "")
+        val r = Region.of(region)
+        val client = S3AsyncClient.builder().region(r).apply {
+            if (endpoint.isNotBlank()) endpointOverride(URI(endpoint)).forcePathStyle(true)
+        }.build()
+        val presigner = S3Presigner.builder().region(r).apply {
+            if (endpoint.isNotBlank()) endpointOverride(URI(endpoint)).serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+        }.build()
+        return S3MediaStorage(client, presigner, bucket)
+    }
+    @Bean fun assetRepository(db: DatabaseClient): AssetRepository = R2dbcAssetRepository(db)
+    @Bean fun mediaService(assets: AssetRepository, storage: MediaStorage, outbox: OutboxRepository, clock: Clock,
+                           @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String) =
+        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L)
+    @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
     @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)
 }

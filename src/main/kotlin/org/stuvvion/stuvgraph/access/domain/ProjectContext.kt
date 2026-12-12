@@ -43,7 +43,7 @@ object Abilities {
     /** Habilidades por rol de Management para usuarios del panel (JWT). */
     fun forRole(role: String): Set<String> = when (role.uppercase()) {
         "OWNER", "ADMIN" -> setOf("*")
-        "EDITOR", "MEMBER" -> setOf(DRAFTS_READ, TYPES_READ, "entries:*", AI_USE)
-        else -> setOf(TYPES_READ, ENTRIES_READ)
+        "EDITOR", "MEMBER" -> setOf(DRAFTS_READ, TYPES_READ, "entries:*", "media:*", AI_USE)
+        else -> setOf(TYPES_READ, ENTRIES_READ, "media:read")
     }
 }
