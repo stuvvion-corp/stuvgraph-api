@@ -47,3 +47,8 @@ object Abilities {
         else -> setOf(TYPES_READ, ENTRIES_READ, "media:read")
     }
 }
+
+/** Persona del panel (JWT de Management): organización y rol, haya o no elegido proyecto. */
+data class PanelUser(val subject: String, val organizationId: UUID, val role: String) {
+    val canManage: Boolean get() = role.uppercase() in setOf("OWNER", "ADMIN")
+}

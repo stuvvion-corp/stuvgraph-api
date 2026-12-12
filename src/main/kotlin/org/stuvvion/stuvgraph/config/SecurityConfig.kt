@@ -35,9 +35,11 @@ import org.springframework.security.web.server.authentication.ServerAuthenticati
 import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers
 import org.springframework.web.cors.CorsConfiguration
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource
+import org.stuvvion.stuvgraph.access.adapter.input.web.OrganizationAuthentication
 import org.stuvvion.stuvgraph.access.adapter.input.web.PendingCredential
 import org.stuvvion.stuvgraph.access.adapter.input.web.ProjectAuthentication
 import org.stuvvion.stuvgraph.access.application.AccessService
+import org.stuvvion.stuvgraph.access.domain.PanelUser
 import reactor.core.publisher.Mono
 
 /**
@@ -83,16 +85,21 @@ class SecurityConfig {
             mono<Authentication> {
                 val pending = auth as PendingCredential
                 val token = pending.bearer
-                val ctx = if (token.startsWith("cms_")) {
-                    access.fromApiKey(token)
+                if (token.startsWith("cms_")) {
+                    ProjectAuthentication(access.fromApiKey(token) ?: throw BadCredentialsException("invalid credentials"))
                 } else {
                     val jwt = try { decoder.decode(token).awaitSingleOrNull() } catch (e: Exception) { null }
                         ?: throw BadCredentialsException("invalid token")
-                    val org = UUID.fromString(jwt.getClaimAsString("org_id"))
+                    val user = PanelUser(jwt.subject!!, UUID.fromString(jwt.getClaimAsString("org_id")), jwt.getClaimAsString("role")!!)
                     val project = pending.projectHeader?.let { runCatching { UUID.fromString(it) }.getOrNull() ?: throw BadCredentialsException("invalid project") }
-                    access.fromManagementUser(jwt.subject!!, org, jwt.getClaimAsString("role")!!, project)
-                } ?: throw BadCredentialsException("invalid credentials")
-                ProjectAuthentication(ctx)
+                    val ctx = access.fromManagementUser(user.subject, user.organizationId, user.role, project)
+                    when {
+                        ctx != null -> ProjectAuthentication(ctx, user)
+                        // Organización sin proyectos todavía: sesión de organización (solo /api/v1/projects).
+                        project == null -> OrganizationAuthentication(user)
+                        else -> throw BadCredentialsException("invalid credentials")
+                    }
+                }
             }
         }
         val filter = AuthenticationWebFilter(manager).apply {
