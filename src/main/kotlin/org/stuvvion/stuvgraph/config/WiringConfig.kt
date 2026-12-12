@@ -47,6 +47,18 @@ import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
 import org.stuvvion.stuvgraph.outbox.application.OutboxRepository
 
 /** Único lugar donde se ensamblan puertos y adaptadores (dependencias explícitas, sin escaneo de servicios). */
+import org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
+import org.stuvvion.stuvgraph.shared.adapter.output.crypto.AesGcmSecretCipher
+import org.stuvvion.stuvgraph.shared.domain.SecretCipher
+import org.stuvvion.stuvgraph.webhooks.adapter.input.scheduler.WebhookScheduler
+import org.stuvvion.stuvgraph.webhooks.adapter.output.http.WebClientWebhookSender
+import org.stuvvion.stuvgraph.webhooks.adapter.output.persistence.R2dbcDeliveryRepository
+import org.stuvvion.stuvgraph.webhooks.adapter.output.persistence.R2dbcWebhookRepository
+import org.stuvvion.stuvgraph.webhooks.application.DeliveryRepository
+import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
+import org.stuvvion.stuvgraph.webhooks.application.WebhookFanoutHandler
+import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
+import org.stuvvion.stuvgraph.webhooks.application.WebhookService
 @Configuration
 @EnableScheduling
 class WiringConfig {
@@ -109,8 +121,23 @@ class WiringConfig {
         SemanticSearchService(embedder, R2dbcEmbeddingStore(db), entries, types, projects, content, ai)
 
     // ---- Outbox y tareas periódicas
-    @Bean fun outboxRelay(outbox: OutboxRepository, search: SemanticSearchService, projects: ProjectRepository, gate: EntitlementsGate, ledger: AiLedger, embedder: Embedder, clock: Clock) =
-        OutboxRelay(outbox, listOf(EmbeddingIndexHandler(search, projects, gate, ledger, embedder.modelId)), clock)
+    @Bean fun outboxRelay(outbox: OutboxRepository, search: SemanticSearchService, projects: ProjectRepository, gate: EntitlementsGate, ledger: AiLedger, embedder: Embedder,
+                          webhooks: WebhookRepository, deliveries: DeliveryRepository, clock: Clock) =
+        OutboxRelay(outbox, listOf(WebhookFanoutHandler(webhooks, deliveries), EmbeddingIndexHandler(search, projects, gate, ledger, embedder.modelId)), clock)
+
+    // ---- Webhooks (secreto cifrado con STUVGRAPH_ENCRYPTION_KEY; destinos internos bloqueados salvo en desarrollo)
+    @Bean fun secretCipher(@Value("\${stuvgraph.security.encryption-key:}") key: String): SecretCipher = AesGcmSecretCipher(key)
+    @Bean fun webhookRepository(db: DatabaseClient): WebhookRepository = R2dbcWebhookRepository(db)
+    @Bean fun deliveryRepository(db: DatabaseClient): DeliveryRepository = R2dbcDeliveryRepository(db)
+    @Bean fun webhookDispatcher(
+        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, clock: Clock,
+        @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
+    ) = WebhookDispatcher(webhooks, deliveries, cipher, WebClientWebhookSender(allowPrivate), { JsonCodec.mapper.writeValueAsBytes(it) }, clock)
+    @Bean fun webhookService(
+        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, dispatcher: WebhookDispatcher,
+        @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
+    ) = WebhookService(webhooks, deliveries, cipher, dispatcher, allowInternalTargets = allowPrivate)
+    @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
 
     @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)
 }

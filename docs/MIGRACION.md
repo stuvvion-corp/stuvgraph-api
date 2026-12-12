@@ -7,7 +7,7 @@ El servicio PHP sigue en producción hasta el corte de la fase 3. El corte es ca
 | 0 Base | Build, esquema Flyway, seguridad (JWT + `cms_*`), plan de Management, health, CI, imagen | Hecho en este repo |
 | 1 Contenido + APIs | Motor de esquema (19 tipos, relaciones, componentes, zonas dinámicas), i18n, versiones, programación, flujo editorial, REST, GraphQL con mutaciones | Hecho (núcleo). Falta: capa de compatibilidad con rutas JSON:API del PHP, tokens de preview, límite RPS por proyecto (Redis) |
 | 2 IA | Generar, reescribir, traducir, SEO, alt text, modelo de contenido, embeddings, búsqueda semántica, cuota y reporte de uso | Hecho. Falta: MCP y agentes en lote, Guardrails |
-| 3 Medios, webhooks, importación | S3 con URLs prefirmadas, entrega de webhooks firmados desde el outbox, importador idempotente desde la BD Laravel | Pendiente |
+| 3 Medios, webhooks, importación | S3 con URLs prefirmadas, entrega de webhooks firmados desde el outbox, importador idempotente desde la BD Laravel | Webhooks: hecho (V2). Medios e importador: pendientes |
 | 4 Panel y extras | Panel React como SPA, edición visual, SEO y observabilidad, retirar el contenedor PHP | Pendiente |
 
 ## Importador (fase 3)

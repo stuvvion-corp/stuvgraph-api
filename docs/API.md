@@ -30,6 +30,24 @@ Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes":
 ```
 Tipos: `TEXT, RICH_TEXT, MARKDOWN, SLUG, EMAIL, URL, COLOR, INTEGER, NUMBER, BOOLEAN, DATE, DATETIME, ENUM, JSON, MEDIA, LOCATION, REFERENCE, COMPONENT, DYNAMIC_ZONE`.
 
+## Webhooks `/api/v1/webhooks`
+Habilidad `webhooks:manage` (roles OWNER/ADMIN o clave con `*`).
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/webhooks/events` | Catálogo de eventos (`entry.created`, `entry.updated`, `entry.deleted`, `entry.published`, `entry.unpublished`, `entry.scheduled`, `media.uploaded`, `media.deleted`; grupos `entry.*`, `media.*`, `*`) |
+| GET/POST | `/webhooks` | Listar / crear (`name`, `url` https, `events`, `environment`). La respuesta de crear incluye `secret` **una sola vez** |
+| GET/PATCH/DELETE | `/webhooks/{id}` | Ver / cambiar `name`, `url`, `events`, `active` / borrar |
+| POST | `/webhooks/{id}/rotate-secret` | Nuevo secreto (se muestra una vez) |
+| POST | `/webhooks/{id}/test` | Envía `webhook.test` ahora y devuelve el resultado |
+| GET | `/webhooks/{id}/deliveries` | Últimas entregas (intentos, código, error, próximo intento) |
+
+Entrega: `POST` JSON `{"id","event","environment","payload":{"id","type","attributes"},"sent_at"}`, 10 s de timeout, 2xx = entregado.
+Cabeceras compatibles con el CMS PHP: `X-CMS-Signature` (HMAC-SHA256 hex del cuerpo con el secreto), `X-CMS-Event`, `X-CMS-Delivery`, `X-CMS-Environment`.
+Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>` para rechazar repeticiones.
+Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
+Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
+
 ## GraphQL `/graphql`
 Esquema en `src/main/resources/graphql/schema.graphqls`. Consultas: `contentLocales`, `contentTypes`, `contentType`, `entries`, `entry`, `entryVersions`, `semanticSearch`; `Entry.references(field)` y `Entry.related`. Mutaciones de contenido (`createEntry`, `updateEntry`, `publishEntry`, `setEntryStatus`, `restoreEntryVersion`, `deleteEntry`, `createContentType`, `updateContentType`) y de IA (`aiGenerate`, `aiGenerateEntry`, `aiRewrite`, `aiTranslate`, `aiSeo`, `aiProposeContentType`). Profundidad ≤ 12, complejidad ≤ 200, introspección desactivada en producción (`GRAPHQL_INTROSPECTION=false`). Los errores llevan `extensions.code` igual que REST.
 
