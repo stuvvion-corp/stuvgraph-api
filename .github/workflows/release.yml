@@ -1,0 +1,62 @@
+# Despliegue por tag (mismo flujo que management): tests → imagen linux/arm64 en ECR (tag inmutable) → deploy.sh en el nodo APP por SSM.
+# Variables del repositorio: AWS_DEPLOY_ROLE_ARN y APP_INSTANCE_ID (terraform output). El tag v1.2.3 publica la imagen 1.2.3.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "25" }
+      - name: Puertas de calidad (unit + ArchUnit + integración con Testcontainers)
+        run: ./gradlew --no-daemon clean test integrationTest
+
+  aws:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: us-east-1
+      IMAGE: stuvgraph-api       # ECR: stuvvion/<IMAGE> (repositorio nuevo: añadir en stuvvion-infra Terraform)
+      SERVICE: graph-api         # servicio del compose en el nodo APP (añadir en stuvvion-infra)
+      NODE_ID: ${{ vars.APP_INSTANCE_ID }}
+      DEPLOY_CMD: /opt/stuvvion/scripts/deploy.sh
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push to ECR (linux/arm64, immutable tag)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          build-args: JAVA_VERSION=25
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/stuvvion/${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Deploy through SSM
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          CMD_ID=$(aws ssm send-command --region "$AWS_REGION" --instance-ids "$NODE_ID" \
+            --document-name AWS-RunShellScript --comment "deploy ${SERVICE} ${TAG}" \
+            --parameters "commands=[\"sudo -u ubuntu ${DEPLOY_CMD} ${SERVICE} ${TAG}\"]" \
+            --query Command.CommandId --output text)
+          aws ssm wait command-executed --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$NODE_ID"
+          aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$NODE_ID" --query StandardOutputContent --output text

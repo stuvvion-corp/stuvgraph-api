@@ -1,0 +1,89 @@
+# StuvGraph 2 — GraphQL. Misma lógica, autorización y visibilidad que REST (/api/v1).
+# Sin introspección en producción; límites: profundidad 12, complejidad 200, páginas de máx. 100.
+
+scalar JSON
+
+type Query {
+    contentLocales: ContentLocales!
+    contentTypes: [ContentType!]!
+    contentType(apiId: String!): ContentType
+    entries(type: String!, status: EntryStatus, slug: String, search: String, sort: String, page: Int = 1, size: Int = 25, locale: String): EntryPage!
+    entry(type: String!, idOrSlug: String!, locale: String): Entry
+    entryVersions(id: ID!): [EntryVersion!]!
+    "Búsqueda semántica (Titan Embeddings + pgvector) sobre contenido publicado."
+    semanticSearch(query: String!, type: String, locale: String, limit: Int = 10): [ScoredEntry!]!
+}
+
+type Mutation {
+    createContentType(input: ContentTypeInput!): ContentType!
+    updateContentType(apiId: String!, name: String!, description: String, fields: JSON!): ContentType!
+
+    createEntry(type: String!, values: JSON!, slug: String, seo: JSON, locale: String): Entry!
+    updateEntry(type: String!, id: ID!, values: JSON!, slug: String, seo: JSON, locale: String, version: Int): Entry!
+    publishEntry(id: ID!, at: String): Entry!
+    setEntryStatus(id: ID!, status: EntryStatus!): Entry!
+    restoreEntryVersion(id: ID!, version: Int!): Entry!
+    deleteEntry(id: ID!): Boolean!
+
+    "IA (Amazon Bedrock). Devuelven borradores: nada se guarda sin una mutación explícita."
+    aiGenerate(brief: String!, locale: String, tone: String, maxWords: Int = 600): AiText!
+    aiGenerateEntry(type: String!, brief: String!, locale: String, tone: String): AiValues!
+    aiRewrite(text: String!, style: RewriteStyle!, locale: String): AiText!
+    aiTranslate(values: JSON!, from: String!, to: String!): AiValues!
+    aiSeo(title: String!, body: String!, locale: String): AiSeo!
+    aiProposeContentType(description: String!): AiValues!
+}
+
+type ContentLocales { default: String!, active: [String!]! }
+
+enum ContentKind { COLLECTION, SINGLE, COMPONENT }
+enum EntryStatus { DRAFT, IN_REVIEW, SCHEDULED, PUBLISHED, ARCHIVED }
+enum RewriteStyle { SHORTEN, EXPAND, FORMAL, FRIENDLY, PERSUASIVE, FIX_GRAMMAR, SIMPLIFY }
+
+input ContentTypeInput {
+    apiId: String!
+    name: String!
+    description: String
+    kind: ContentKind = COLLECTION
+    "Lista de definiciones de campo (ver docs/API.md)."
+    fields: JSON!
+}
+
+type ContentType {
+    id: ID!
+    apiId: String!
+    name: String!
+    description: String
+    kind: ContentKind!
+    fields: JSON!
+    active: Boolean!
+    createdAt: String!
+    updatedAt: String!
+}
+
+type Entry {
+    id: ID!
+    contentType: String!
+    slug: String
+    status: EntryStatus!
+    locale: String!
+    values: JSON!
+    seo: JSON
+    version: Int!
+    publishAt: String
+    publishedAt: String
+    createdAt: String!
+    updatedAt: String!
+    "Entradas referenciadas por un campo REFERENCE (respeta visibilidad)."
+    references(field: String!): [Entry!]!
+    "Contenido relacionado por similitud semántica."
+    related(limit: Int = 5): [Entry!]!
+}
+
+type EntryPage { items: [Entry!]!, total: Int!, page: Int!, size: Int! }
+type ScoredEntry { entry: Entry!, score: Float! }
+type EntryVersion { version: Int!, status: EntryStatus!, data: JSON!, seo: JSON, author: String, createdAt: String! }
+
+type AiText { text: String!, generationId: ID!, model: String!, inputTokens: Int!, outputTokens: Int! }
+type AiValues { values: JSON!, generationId: ID!, model: String!, inputTokens: Int!, outputTokens: Int! }
+type AiSeo { title: String!, description: String!, slug: String!, keywords: [String!]!, generationId: ID! }
