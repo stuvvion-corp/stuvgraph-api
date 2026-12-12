@@ -24,6 +24,8 @@ interface MediaStorage {
     fun presignDownload(key: String, fileName: String, contentType: String, inline: Boolean, ttl: Duration): URI
     suspend fun head(key: String): StoredObject?
     suspend fun delete(key: String)
+    /** Subida directa desde el servidor (solo la importación del CMS PHP; los usuarios suben con URL prefirmada). */
+    suspend fun put(key: String, bytes: ByteArray, contentType: String)
 }
 
 data class NewAsset(val id: UUID, val fileName: String, val mimeType: String, val size: Long, val storageKey: String, val folder: String, val title: String?, val createdBy: String)

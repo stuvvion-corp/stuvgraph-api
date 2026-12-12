@@ -7,6 +7,7 @@ import java.time.Duration
 import kotlinx.coroutines.future.await
 import org.stuvvion.stuvgraph.media.application.MediaStorage
 import org.stuvvion.stuvgraph.media.application.StoredObject
+import software.amazon.awssdk.core.async.AsyncRequestBody
 import software.amazon.awssdk.services.s3.S3AsyncClient
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
@@ -41,6 +42,12 @@ class S3MediaStorage(private val client: S3AsyncClient?, private val presigner: 
     } catch (e: Exception) {
         val cause = (e as? java.util.concurrent.CompletionException)?.cause ?: e
         if (cause is NoSuchKeyException || (cause is S3Exception && cause.statusCode() == 404)) null else throw cause
+    }
+
+    override suspend fun put(key: String, bytes: ByteArray, contentType: String) {
+        val req = PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).contentLength(bytes.size.toLong())
+            .serverSideEncryption(ServerSideEncryption.AES256).build()
+        client!!.putObject(req, AsyncRequestBody.fromBytes(bytes)).await()
     }
 
     override suspend fun delete(key: String) {

@@ -41,7 +41,7 @@ dependencies {
     implementation(libs.r2dbc.postgresql)
     implementation(libs.boot.flyway)
     implementation(libs.flyway.postgresql)
-    runtimeOnly(libs.postgresql.jdbc)
+    implementation(libs.postgresql.jdbc)
 
     // IA (Amazon Bedrock: Converse para texto/visión, Titan para embeddings) y medios (S3)
     implementation(libs.spring.ai.bedrock.converse)

@@ -35,6 +35,7 @@ class FakeStorage(override val configured: Boolean = true) : MediaStorage {
     override fun presignDownload(key: String, fileName: String, contentType: String, inline: Boolean, ttl: Duration) = URI("https://s3.example/$key?get&inline=$inline")
     override suspend fun head(key: String) = objects[key]
     override suspend fun delete(key: String) { deleted += key; objects.remove(key) }
+    override suspend fun put(key: String, bytes: ByteArray, contentType: String) { objects[key] = StoredObject(bytes.size.toLong(), contentType) }
 }
 
 class FakeAssets : AssetRepository {
