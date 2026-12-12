@@ -1,0 +1,9 @@
+# Desarrollo local: PostgreSQL 17 con pgvector. ./gradlew bootRun -PjavaVersion=21 (perfil dev, sin Management).
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: stuvgraph
+      POSTGRES_USER: stuvgraph
+      POSTGRES_PASSWORD: stuvgraph
+    ports: ["5432:5432"]

@@ -1,0 +1,136 @@
+package org.stuvvion.stuvgraph.config
+
+import java.util.UUID
+import kotlinx.coroutines.reactor.awaitSingleOrNull
+import kotlinx.coroutines.reactor.mono
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.core.annotation.Order
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpMethod
+import org.springframework.http.HttpStatus
+import org.springframework.security.authentication.BadCredentialsException
+import org.springframework.security.authentication.ReactiveAuthenticationManager
+import org.springframework.security.authentication.UserDetailsRepositoryReactiveAuthenticationManager
+import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity
+import org.springframework.security.config.web.server.SecurityWebFiltersOrder
+import org.springframework.security.config.web.server.ServerHttpSecurity
+import org.springframework.security.core.Authentication
+import org.springframework.security.core.userdetails.MapReactiveUserDetailsService
+import org.springframework.security.core.userdetails.User
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator
+import org.springframework.security.oauth2.core.OAuth2Error
+import org.springframework.security.oauth2.core.OAuth2TokenValidator
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult
+import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtValidators
+import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder
+import org.springframework.security.web.server.SecurityWebFilterChain
+import org.springframework.security.web.server.authentication.AuthenticationWebFilter
+import org.springframework.security.web.server.authentication.HttpStatusServerEntryPoint
+import org.springframework.security.web.server.authentication.ServerAuthenticationEntryPointFailureHandler
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers
+import org.springframework.web.cors.CorsConfiguration
+import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource
+import org.stuvvion.stuvgraph.access.adapter.input.web.PendingCredential
+import org.stuvvion.stuvgraph.access.adapter.input.web.ProjectAuthentication
+import org.stuvvion.stuvgraph.access.application.AccessService
+import reactor.core.publisher.Mono
+
+/**
+ * Cadenas independientes:
+ *  - rutas /api y /graphql → `Authorization: Bearer <cms_*|JWT de Management>`; no hay lecturas anónimas.
+ *  - /actuator/prometheus → basic (scraper).
+ *  - resto → solo /actuator/health; todo lo demás denegado.
+ */
+@Configuration
+@EnableWebFluxSecurity
+class SecurityConfig {
+
+    @Bean @Order(0)
+    fun metricsChain(
+        http: ServerHttpSecurity,
+        @Value("\${stuvgraph.metrics.username:prometheus}") username: String,
+        @Value("\${stuvgraph.metrics.password:}") password: String,
+    ): SecurityWebFilterChain {
+        val encoder = BCryptPasswordEncoder()
+        val users = MapReactiveUserDetailsService(User.withUsername(username).password(encoder.encode(password.ifBlank { UUID.randomUUID().toString() })).roles("METRICS").build())
+        val manager = UserDetailsRepositoryReactiveAuthenticationManager(users).apply { setPasswordEncoder(encoder) }
+        return http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("/actuator/prometheus"))
+            .csrf { it.disable() }.formLogin { it.disable() }.logout { it.disable() }
+            .authenticationManager(manager).httpBasic { }
+            .authorizeExchange { it.anyExchange().hasRole("METRICS") }.build()
+    }
+
+    @Bean @Order(1)
+    fun apiChain(
+        http: ServerHttpSecurity,
+        access: AccessService,
+        decoder: ReactiveJwtDecoder,
+        @Value("\${stuvgraph.cors.allowed-origins:}") origins: List<String>,
+    ): SecurityWebFilterChain {
+        val manager = ReactiveAuthenticationManager { auth ->
+            mono<Authentication> {
+                val pending = auth as PendingCredential
+                val token = pending.bearer
+                val ctx = if (token.startsWith("cms_")) {
+                    access.fromApiKey(token)
+                } else {
+                    val jwt = try { decoder.decode(token).awaitSingleOrNull() } catch (e: Exception) { null }
+                        ?: throw BadCredentialsException("invalid token")
+                    val org = UUID.fromString(jwt.getClaimAsString("org_id"))
+                    val project = pending.projectHeader?.let { runCatching { UUID.fromString(it) }.getOrNull() ?: throw BadCredentialsException("invalid project") }
+                    access.fromManagementUser(jwt.subject!!, org, jwt.getClaimAsString("role")!!, project)
+                } ?: throw BadCredentialsException("invalid credentials")
+                ProjectAuthentication(ctx)
+            }
+        }
+        val filter = AuthenticationWebFilter(manager).apply {
+            setServerAuthenticationConverter { ex ->
+                val header = ex.request.headers.getFirst(HttpHeaders.AUTHORIZATION)
+                if (header == null || !header.startsWith("Bearer ", ignoreCase = true)) Mono.empty()
+                else Mono.just(PendingCredential(header.substring(7).trim(), ex.request.headers.getFirst("X-Project-Id")))
+            }
+            setAuthenticationFailureHandler(ServerAuthenticationEntryPointFailureHandler(HttpStatusServerEntryPoint(HttpStatus.UNAUTHORIZED)))
+        }
+        val cors = CorsConfiguration().apply {
+            allowedOrigins = origins.filter { it.isNotBlank() }
+            allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Locale", "X-Project-Id")
+            maxAge = 600
+        }
+        val source = UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", cors) }
+        return http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("/api/**", "/graphql"))
+            .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .cors { it.configurationSource(source) }
+            .addFilterAt(filter, SecurityWebFiltersOrder.AUTHENTICATION)
+            .authorizeExchange { it.pathMatchers(HttpMethod.OPTIONS).permitAll().anyExchange().authenticated() }
+            .exceptionHandling { it.authenticationEntryPoint(HttpStatusServerEntryPoint(HttpStatus.UNAUTHORIZED)) }
+            .build()
+    }
+
+    @Bean @Order(2)
+    fun defaultChain(http: ServerHttpSecurity): SecurityWebFilterChain =
+        http.csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .authorizeExchange { it.pathMatchers("/actuator/health", "/actuator/health/**").permitAll().anyExchange().denyAll() }.build()
+
+    /** JWT de cliente de Management: firma (JWKS), caducidad, issuer, `org_id` UUID y `role` obligatorios. */
+    @Bean
+    fun tenantJwtDecoder(
+        @Value("\${stuvgraph.security.jwks-uri}") jwksUri: String,
+        @Value("\${stuvgraph.security.tenant-issuer:stuvvion-management-tenant}") issuer: String,
+    ): ReactiveJwtDecoder {
+        val decoder = NimbusReactiveJwtDecoder.withJwkSetUri(jwksUri).build()
+        val claims = OAuth2TokenValidator<Jwt> { jwt ->
+            val org = jwt.getClaimAsString("org_id")
+            val ok = org != null && runCatching { UUID.fromString(org) }.isSuccess && !jwt.getClaimAsString("role").isNullOrBlank() && !jwt.subject.isNullOrBlank()
+            if (ok) OAuth2TokenValidatorResult.success() else OAuth2TokenValidatorResult.failure(OAuth2Error("invalid_token", "missing organization, role or subject", null))
+        }
+        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer(issuer), claims))
+        return decoder
+    }
+}
+
