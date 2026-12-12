@@ -32,6 +32,10 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
 import org.stuvvion.stuvgraph.access.domain.ApiKeyHasher
 import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
+import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
+import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
+import java.util.concurrent.CopyOnWriteArrayList
+import reactor.netty.http.server.HttpServer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 
@@ -44,6 +48,8 @@ import org.testcontainers.utility.DockerImageName
         "spring.ai.model.chat=none", "spring.ai.model.embedding=none",
         "stuvgraph.management.enabled=false", "stuvgraph.security.jwks-uri=http://localhost:1/jwks",
         "stuvgraph.outbox.relay-delay-ms=600000", "stuvgraph.scheduling.publish-delay-ms=600000",
+        "stuvgraph.webhooks.dispatch-delay-ms=600000", "stuvgraph.webhooks.allow-private-targets=true",
+        "stuvgraph.security.encryption-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
     ],
 )
 class ApiIntegrationTest {
@@ -80,6 +86,7 @@ class ApiIntegrationTest {
     @Value("\${local.server.port}") var port: Int = 0
     @Autowired lateinit var db: DatabaseClient
     @Autowired lateinit var relay: OutboxRelay
+    @Autowired lateinit var webhookDispatcher: WebhookDispatcher
 
     private lateinit var web: WebTestClient
     private val adminKey = "cms_live_" + "A".repeat(40)
@@ -178,5 +185,49 @@ class ApiIntegrationTest {
             .expectStatus().isOk.expectBody().jsonPath("$.data[0].id").isEqualTo(id).jsonPath("$.data.length()").isEqualTo(1)
         val generations = runBlocking { db.sql("SELECT count(*) AS c FROM ai_generations WHERE status = 'SUCCEEDED'").map { r, _ -> r.get("c", java.lang.Long::class.java)!!.toLong() }.one().awaitSingle() }
         assertEquals(true, generations >= 3, "SEO + indexing + search are recorded for quota and billing")
+    }
+
+    @Test
+    fun `webhooks are created with a one-time secret, fan out from the outbox and arrive signed`() {
+        val received = CopyOnWriteArrayList<Pair<Map<String, String>, ByteArray>>()
+        val server = HttpServer.create().port(0).route { r ->
+            r.post("/hook") { req, res ->
+                req.receive().aggregate().asByteArray().doOnNext { body ->
+                    received += req.requestHeaders().entries().associate { it.key.lowercase() to it.value } to body
+                }.then(res.status(204).send())
+            }
+        }.bindNow()
+        try {
+            web.post().uri("/api/v1/webhooks").key(readerKey).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(mapOf("name" to "x", "url" to "http://localhost:${server.port()}/hook", "events" to listOf("entry.*")))
+                .exchange().expectStatus().isForbidden
+            val created = web.post().uri("/api/v1/webhooks").key(adminKey).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(mapOf("name" to "Sitio", "url" to "http://localhost:${server.port()}/hook", "events" to listOf("entry.*")))
+                .exchange().expectStatus().isCreated.expectBody(Map::class.java).returnResult().responseBody!!["data"] as Map<*, *>
+            val hookId = created["id"] as String
+            val secret = (created["attributes"] as Map<*, *>)["secret"] as String
+            web.get().uri("/api/v1/webhooks/$hookId").key(adminKey).exchange().expectStatus().isOk.expectBody().jsonPath("$.data.attributes.secret").doesNotExist()
+            web.get().uri("/api/v1/webhooks/$hookId").key(otherKey).exchange().expectStatus().isNotFound
+            val stored = runBlocking { db.sql("SELECT secret_enc FROM webhooks WHERE id = :id").bind("id", UUID.fromString(hookId)).map { r, _ -> r.get("secret_enc", String::class.java)!! }.one().awaitSingle() }
+            assertTrue(stored.startsWith("v1:") && secret !in stored, "secret is encrypted at rest")
+
+            web.post().uri("/api/v1/webhooks/$hookId/test").key(adminKey).exchange().expectStatus().isOk.expectBody().jsonPath("$.data.attributes.delivered").isEqualTo(true)
+
+            web.post().uri("/api/v1/content-types").key(adminKey).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(mapOf("apiId" to "note", "name" to "Nota", "fields" to listOf(mapOf("name" to "title", "type" to "TEXT"))))
+                .exchange().expectStatus().isCreated
+            web.post().uri("/api/v1/entries/note").key(adminKey).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(mapOf("values" to mapOf("title" to "Hola"))).exchange().expectStatus().isCreated
+            runBlocking { repeat(3) { relay.relayOnce() }; repeat(3) { webhookDispatcher.dispatchOnce() } }
+
+            val created2 = received.map { (h, b) -> h["x-cms-event"] to (h to b) }.filter { it.first == "entry.created" }
+            assertEquals(1, created2.size, "one delivery per event, events: ${received.map { it.first["x-cms-event"] }}")
+            val (headers, body) = created2.single().second
+            assertEquals(WebhookSignature.hex(secret, body), headers["x-cms-signature"])
+            web.get().uri("/api/v1/webhooks/$hookId/deliveries").key(adminKey).exchange().expectStatus().isOk
+                .expectBody().jsonPath("$.data[0].attributes.delivered").isEqualTo(true)
+        } finally {
+            server.disposeNow()
+        }
     }
 }

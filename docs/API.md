@@ -30,8 +30,60 @@ Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes":
 ```
 Tipos: `TEXT, RICH_TEXT, MARKDOWN, SLUG, EMAIL, URL, COLOR, INTEGER, NUMBER, BOOLEAN, DATE, DATETIME, ENUM, JSON, MEDIA, LOCATION, REFERENCE, COMPONENT, DYNAMIC_ZONE`.
 
+## Webhooks `/api/v1/webhooks`
+Habilidad `webhooks:manage` (roles OWNER/ADMIN o clave con `*`).
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/webhooks/events` | Catálogo de eventos (`entry.created`, `entry.updated`, `entry.deleted`, `entry.published`, `entry.unpublished`, `entry.scheduled`, `media.uploaded`, `media.deleted`; grupos `entry.*`, `media.*`, `*`) |
+| GET/POST | `/webhooks` | Listar / crear (`name`, `url` https, `events`, `environment`). La respuesta de crear incluye `secret` **una sola vez** |
+| GET/PATCH/DELETE | `/webhooks/{id}` | Ver / cambiar `name`, `url`, `events`, `active` / borrar |
+| POST | `/webhooks/{id}/rotate-secret` | Nuevo secreto (se muestra una vez) |
+| POST | `/webhooks/{id}/test` | Envía `webhook.test` ahora y devuelve el resultado |
+| GET | `/webhooks/{id}/deliveries` | Últimas entregas (intentos, código, error, próximo intento) |
+
+Entrega: `POST` JSON `{"id","event","environment","payload":{"id","type","attributes"},"sent_at"}`, 10 s de timeout, 2xx = entregado.
+Cabeceras compatibles con el CMS PHP: `X-CMS-Signature` (HMAC-SHA256 hex del cuerpo con el secreto), `X-CMS-Event`, `X-CMS-Delivery`, `X-CMS-Environment`.
+Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>` para rechazar repeticiones.
+Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
+Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
+
+## Medios `/api/v1/media`
+Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR y superiores: todas; VIEWER: lectura). Los archivos van directo a un bucket S3 privado; la API no transporta bytes.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| POST | `/media/uploads` | `{fileName, mimeType, size, folder?, title?}` → crea el medio `pending` y devuelve `meta.upload = {method:"PUT", url, headers, expiresAt}` (10 min) |
+| PUT | `meta.upload.url` (S3) | El cliente sube el archivo con exactamente las cabeceras `headers` |
+| POST | `/media/{id}/complete` | Verifica en S3 tamaño y tipo; si no coinciden borra el objeto y responde 422. Queda `ready` y emite `media.uploaded` |
+| GET | `/media` | `filter[folder]`, `filter[search]`, `page[number]`, `page[size]` |
+| GET | `/media/folders` | Carpetas usadas |
+| GET/PATCH/DELETE | `/media/{id}` | Ver / cambiar `folder`, `title`, `alt` (`{"es": "..."}`) / borrar (emite `media.deleted`) |
+| GET | `/public/media/{id}/{fileName}` | **Sin credencial**: 302 a una URL temporal de S3 (1 h). Es la `url` estable de cada medio |
+
+Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/json, mp4/webm, audio mpeg/ogg/wav. SVG se descarga como adjunto (no se ejecuta en el navegador). Tamaño máximo `MEDIA_MAX_BYTES` (50 MB por defecto). Las subidas sin completar se borran tras 1 día.
+Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.
+
 ## GraphQL `/graphql`
 Esquema en `src/main/resources/graphql/schema.graphqls`. Consultas: `contentLocales`, `contentTypes`, `contentType`, `entries`, `entry`, `entryVersions`, `semanticSearch`; `Entry.references(field)` y `Entry.related`. Mutaciones de contenido (`createEntry`, `updateEntry`, `publishEntry`, `setEntryStatus`, `restoreEntryVersion`, `deleteEntry`, `createContentType`, `updateContentType`) y de IA (`aiGenerate`, `aiGenerateEntry`, `aiRewrite`, `aiTranslate`, `aiSeo`, `aiProposeContentType`). Profundidad ≤ 12, complejidad ≤ 200, introspección desactivada en producción (`GRAPHQL_INTROSPECTION=false`). Los errores llevan `extensions.code` igual que REST.
 
-## Compatibilidad con el CMS PHP
-Las rutas JSON:API por recurso (`/posts`, `/pages`, `/cpt-entries`…) y las consultas `posts/pages/cpts` de Lighthouse se cubrirán en la fase 1 con una capa de compatibilidad sobre tipos `post`/`page` creados por el importador. Ver [MIGRACION.md](MIGRACION.md).
+## Compatibilidad con el CMS PHP (solo lectura)
+Para que los sitios actuales no cambien nada en el corte, el servicio responde las rutas JSON:API del CMS Laravel
+sobre el contenido importado, con la misma clave API (`Authorization: Bearer cms_…`):
+
+| Ruta | Atributos | Filtros |
+|---|---|---|
+| `GET /api/v1/posts[/{id}]` | `title`, `content`, `slug`, `status`, `seo`, `sections`, `publishedAt`, `createdAt`, `updatedAt` | `filter[id]`, `filter[slug]`, `filter[status]` |
+| `GET /api/v1/pages[/{id}]` | igual sin `publishedAt` | igual |
+| `GET /api/v1/cpt-entries[/{id}]` | `title`, `slug`, `status`, `sections` + relación `cpts` | `filter[id]`, `filter[slug]`, `filter[status]`, `filter[cptId]` |
+| `GET /api/v1/legals[/{id}]` | `title`, `slug`, `content`, `isEnabled` | `filter[id]` |
+| `GET /api/v1/categories[/{id}]` | `name`, `slug`, `description`, `position`, `isEnabled` | `filter[id]`, `filter[slug]` |
+
+- `id` es el id numérico del PHP (o el UUID para contenido creado después). `sections` mantiene `cpt_id`, `group_slug`,
+  `group_title`, `order` y `data` con los nombres de campo originales; las imágenes importadas apuntan a `/api/v1/public/media/…`.
+- Idioma: `?locale=`, `X-Locale` o `Accept-Language` (`es-ES,en;q=0.8` → `es`); si no está activo, el idioma por defecto.
+- `sort` (`createdAt`, `updatedAt`, `publishedAt`, `slug`, con `-` descendente) y `page[number]`/`page[size]` con
+  `meta.page` y `links` como laravel-json-api. Sin `page`, devuelve todo (hasta 1000).
+- Visibilidad: sin `drafts:read` solo se ve lo publicado. Diferencia deliberada: `cpt-entries` también se filtra (el PHP mostraba borradores).
+- Fechas con el formato de Carbon (`2026-01-01T10:00:00.000000Z`), `Content-Type: application/vnd.api+json`.
+- Pendiente: `cpts`, `cpt-definitions`, `settings`, `media-*`, `users` y GraphQL de Lighthouse siguen en el PHP.

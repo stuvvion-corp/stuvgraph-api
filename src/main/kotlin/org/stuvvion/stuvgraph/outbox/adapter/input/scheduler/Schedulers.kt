@@ -25,7 +25,8 @@ class EmbeddingIndexHandler(
     private val embeddingModel: String,
 ) : OutboxHandler {
     override suspend fun handle(event: OutboxEvent) {
-        if (!event.type.startsWith("entry.")) return
+        // "index.entry": reindexado pedido por la importación (evento interno, sin webhooks).
+        if (!event.type.startsWith("entry.") && event.type != "index.entry") return
         val entryId = UUID.fromString(event.payload["entryId"] as String)
         val project = projects.find(event.projectId) ?: return
         if (!gate.forOrganization(project.organizationId).hasModule("ai")) return

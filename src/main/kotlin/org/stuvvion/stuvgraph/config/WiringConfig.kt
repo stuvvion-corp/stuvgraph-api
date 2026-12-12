@@ -47,6 +47,31 @@ import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
 import org.stuvvion.stuvgraph.outbox.application.OutboxRepository
 
 /** Único lugar donde se ensamblan puertos y adaptadores (dependencias explícitas, sin escaneo de servicios). */
+import org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
+import org.stuvvion.stuvgraph.shared.adapter.output.crypto.AesGcmSecretCipher
+import org.stuvvion.stuvgraph.shared.domain.SecretCipher
+import org.stuvvion.stuvgraph.webhooks.adapter.input.scheduler.WebhookScheduler
+import org.stuvvion.stuvgraph.webhooks.adapter.output.http.WebClientWebhookSender
+import org.stuvvion.stuvgraph.webhooks.adapter.output.persistence.R2dbcDeliveryRepository
+import org.stuvvion.stuvgraph.webhooks.adapter.output.persistence.R2dbcWebhookRepository
+import org.stuvvion.stuvgraph.webhooks.application.DeliveryRepository
+import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
+import org.stuvvion.stuvgraph.webhooks.application.WebhookFanoutHandler
+import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
+import org.stuvvion.stuvgraph.webhooks.application.WebhookService
+import java.net.URI
+import org.stuvvion.stuvgraph.compat.adapter.output.persistence.R2dbcLegacyIndex
+import org.stuvvion.stuvgraph.compat.application.LegacyCompatService
+import org.stuvvion.stuvgraph.media.adapter.input.scheduler.MediaScheduler
+import org.stuvvion.stuvgraph.media.adapter.output.persistence.R2dbcAssetRepository
+import org.stuvvion.stuvgraph.media.adapter.output.s3.S3MediaStorage
+import org.stuvvion.stuvgraph.media.application.AssetRepository
+import org.stuvvion.stuvgraph.media.application.MediaService
+import org.stuvvion.stuvgraph.media.application.MediaStorage
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.s3.S3AsyncClient
+import software.amazon.awssdk.services.s3.S3Configuration
+import software.amazon.awssdk.services.s3.presigner.S3Presigner
 @Configuration
 @EnableScheduling
 class WiringConfig {
@@ -109,8 +134,49 @@ class WiringConfig {
         SemanticSearchService(embedder, R2dbcEmbeddingStore(db), entries, types, projects, content, ai)
 
     // ---- Outbox y tareas periódicas
-    @Bean fun outboxRelay(outbox: OutboxRepository, search: SemanticSearchService, projects: ProjectRepository, gate: EntitlementsGate, ledger: AiLedger, embedder: Embedder, clock: Clock) =
-        OutboxRelay(outbox, listOf(EmbeddingIndexHandler(search, projects, gate, ledger, embedder.modelId)), clock)
+    @Bean fun outboxRelay(outbox: OutboxRepository, search: SemanticSearchService, projects: ProjectRepository, gate: EntitlementsGate, ledger: AiLedger, embedder: Embedder,
+                          webhooks: WebhookRepository, deliveries: DeliveryRepository, clock: Clock) =
+        OutboxRelay(outbox, listOf(WebhookFanoutHandler(webhooks, deliveries), EmbeddingIndexHandler(search, projects, gate, ledger, embedder.modelId)), clock)
+
+    // ---- Webhooks (secreto cifrado con STUVGRAPH_ENCRYPTION_KEY; destinos internos bloqueados salvo en desarrollo)
+    @Bean fun secretCipher(@Value("\${stuvgraph.security.encryption-key:}") key: String): SecretCipher = AesGcmSecretCipher(key)
+    @Bean fun webhookRepository(db: DatabaseClient): WebhookRepository = R2dbcWebhookRepository(db)
+    @Bean fun deliveryRepository(db: DatabaseClient): DeliveryRepository = R2dbcDeliveryRepository(db)
+    @Bean fun webhookDispatcher(
+        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, clock: Clock,
+        @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
+    ) = WebhookDispatcher(webhooks, deliveries, cipher, WebClientWebhookSender(allowPrivate), { JsonCodec.mapper.writeValueAsBytes(it) }, clock)
+    @Bean fun webhookService(
+        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, dispatcher: WebhookDispatcher,
+        @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
+    ) = WebhookService(webhooks, deliveries, cipher, dispatcher, allowInternalTargets = allowPrivate)
+    @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
+
+    // ---- Medios (S3 privado; rol IAM de la instancia). Sin bucket configurado, las rutas de medios responden 503.
+    @Bean fun mediaStorage(
+        @Value("\${stuvgraph.media.bucket:}") bucket: String,
+        @Value("\${stuvgraph.media.region:us-east-1}") region: String,
+        @Value("\${stuvgraph.media.endpoint:}") endpoint: String,
+    ): MediaStorage {
+        if (bucket.isBlank()) return S3MediaStorage(null, null, "")
+        val r = Region.of(region)
+        val client = S3AsyncClient.builder().region(r).apply {
+            if (endpoint.isNotBlank()) endpointOverride(URI(endpoint)).forcePathStyle(true)
+        }.build()
+        val presigner = S3Presigner.builder().region(r).apply {
+            if (endpoint.isNotBlank()) endpointOverride(URI(endpoint)).serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+        }.build()
+        return S3MediaStorage(client, presigner, bucket)
+    }
+    // ---- Compatibilidad de lectura con la API JSON:API del CMS Laravel (corte sin cambios en los sitios).
+    @Bean fun legacyCompatService(content: ContentService, projects: ProjectRepository, db: DatabaseClient,
+                                  @Value("\${stuvgraph.compat.public-base-url:}") base: String) =
+        LegacyCompatService(content, projects, R2dbcLegacyIndex(db), base)
+    @Bean fun assetRepository(db: DatabaseClient): AssetRepository = R2dbcAssetRepository(db)
+    @Bean fun mediaService(assets: AssetRepository, storage: MediaStorage, outbox: OutboxRepository, clock: Clock,
+                           @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String) =
+        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L)
+    @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
     @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)
 }
