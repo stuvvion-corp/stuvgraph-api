@@ -81,7 +81,7 @@ class MediaTest {
         assertEquals("image/png", MediaPolicy.checkType("IMAGE/PNG; charset=binary"))
     }
 
-    @Test fun `two step upload verifies the real object before it is ready`() = runBlocking {
+    @Test fun `two step upload verifies the real object before it is ready`() = runBlocking<Unit> {
         val t = service.startUpload(editor, "logo.png", "image/png", 2048, "marca", "Logo")
         assertEquals(AssetStatus.PENDING, t.asset.status)
         assertTrue(t.uploadUrl.toString().contains("projects/${editor.projectId}/${t.asset.id}/logo.png"))
@@ -96,7 +96,7 @@ class MediaTest {
         assertTrue(service.publicDownload(t.asset.id).toString().contains("inline=true"))
     }
 
-    @Test fun `mismatched or oversized uploads are deleted`() = runBlocking {
+    @Test fun `mismatched or oversized uploads are deleted`() = runBlocking<Unit> {
         val t = service.startUpload(editor, "a.png", "image/png", 100, null, null)
         storage.objects[t.asset.storageKey] = StoredObject(100, "text/html")
         assertFailsWith<InvalidInputException> { service.completeUpload(editor, t.asset.id) }
@@ -104,7 +104,7 @@ class MediaTest {
         assertFailsWith<InvalidInputException> { service.startUpload(editor, "big.png", "image/png", 2_000_000, null, null) }
     }
 
-    @Test fun `abilities, isolation, svg download and unconfigured storage`() = runBlocking {
+    @Test fun `abilities, isolation, svg download and unconfigured storage`() = runBlocking<Unit> {
         val viewer = editor.copy(abilities = Abilities.forRole("VIEWER"))
         assertFailsWith<ForbiddenOperationException> { service.startUpload(viewer, "a.png", "image/png", 10, null, null) }
         val t = service.startUpload(editor, "icon.svg", "image/svg+xml", 10, null, null)
@@ -119,7 +119,7 @@ class MediaTest {
         }
     }
 
-    @Test fun `stale pending uploads are purged`() = runBlocking {
+    @Test fun `stale pending uploads are purged`() = runBlocking<Unit> {
         val t = service.startUpload(editor, "a.png", "image/png", 10, null, null)
         clock.now = clock.now.plus(Duration.ofDays(2))
         assertEquals(1, service.purgeStalePending())

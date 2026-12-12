@@ -5,7 +5,7 @@ El servicio PHP sigue en producción hasta el corte de la fase 3. El corte es ca
 | Fase | Contenido | Estado |
 |---|---|---|
 | 0 Base | Build, esquema Flyway, seguridad (JWT + `cms_*`), plan de Management, health, CI, imagen | Hecho en este repo |
-| 1 Contenido + APIs | Motor de esquema (19 tipos, relaciones, componentes, zonas dinámicas), i18n, versiones, programación, flujo editorial, REST, GraphQL con mutaciones | Hecho (núcleo). Falta: capa de compatibilidad con rutas JSON:API del PHP, tokens de preview, límite RPS por proyecto (Redis) |
+| 1 Contenido + APIs | Motor de esquema (19 tipos, relaciones, componentes, zonas dinámicas), i18n, versiones, programación, flujo editorial, REST, GraphQL con mutaciones | Hecho (núcleo) y capa de compatibilidad de lectura con las rutas JSON:API del PHP (`posts`, `pages`, `cpt-entries`, `legals`, `categories`). Falta: `cpts`/`settings`/`media-*` y GraphQL de Lighthouse, tokens de preview, límite RPS por proyecto (Redis) |
 | 2 IA | Generar, reescribir, traducir, SEO, alt text, modelo de contenido, embeddings, búsqueda semántica, cuota y reporte de uso | Hecho. Falta: MCP y agentes en lote, Guardrails |
 | 3 Medios, webhooks, importación | S3 con URLs prefirmadas, entrega de webhooks firmados desde el outbox, importador idempotente desde la BD Laravel | Webhooks: hecho (V2). Medios: hecho (V3, S3 privado con URLs prefirmadas). Importador: hecho |
 | 4 Panel y extras | Panel React como SPA, edición visual, SEO y observabilidad, retirar el contenedor PHP | Pendiente |
@@ -35,6 +35,11 @@ Ejecución (contenedor de un solo uso con la misma imagen): `STUVGRAPH_IMPORT_EN
 `stuvgraph_app` de la BD `stuvgraph`), `storage/app` del PHP montado en `/legacy-storage` en solo lectura. `IMPORT_DRY_RUN=true`
 solo lee y cuenta. Imprime un informe JSON por equipo (`source`, `imported`, `target`, `warnings`) y sale con 0 si los conteos
 cuadran, 3 si hay diferencias o equipos omitidos, 1 si falla. Comandos exactos: `servidor-app/STUVGRAPH-API-DESPLIEGUE.md` en stuvvion-infra.
+
+## Corte
+Mientras el panel siga siendo el PHP (fase 4 pendiente), los editores escriben allí. Por eso el corte de lectura
+(Nginx envía `GET /api/v1/{posts,pages,cpt-entries,legals,categories}` a este servicio) solo tiene sentido con la
+importación repetida tras cada cambio o con el panel nuevo. Rollback: devolver esas rutas al upstream PHP.
 
 ## Criterio de aceptación del corte
 1. Consultas grabadas contra el PHP devuelven lo mismo en el servicio nuevo (capa de compatibilidad).

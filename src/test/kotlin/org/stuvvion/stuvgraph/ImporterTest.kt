@@ -178,7 +178,7 @@ class ImporterTest {
     }
 
     @Test
-    fun `importer is idempotent, skips unlinked teams and reports what it could not migrate`() = runBlocking {
+    fun `importer is idempotent, skips unlinked teams and reports what it could not migrate`() = runBlocking<Unit> {
         val sink = FakeSink(); val uploaded = mutableMapOf<String, ByteArray>()
         val uploader = object : MediaUploader {
             override val configured = true

@@ -60,6 +60,8 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookFanoutHandler
 import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
 import org.stuvvion.stuvgraph.webhooks.application.WebhookService
 import java.net.URI
+import org.stuvvion.stuvgraph.compat.adapter.output.persistence.R2dbcLegacyIndex
+import org.stuvvion.stuvgraph.compat.application.LegacyCompatService
 import org.stuvvion.stuvgraph.media.adapter.input.scheduler.MediaScheduler
 import org.stuvvion.stuvgraph.media.adapter.output.persistence.R2dbcAssetRepository
 import org.stuvvion.stuvgraph.media.adapter.output.s3.S3MediaStorage
@@ -166,6 +168,10 @@ class WiringConfig {
         }.build()
         return S3MediaStorage(client, presigner, bucket)
     }
+    // ---- Compatibilidad de lectura con la API JSON:API del CMS Laravel (corte sin cambios en los sitios).
+    @Bean fun legacyCompatService(content: ContentService, projects: ProjectRepository, db: DatabaseClient,
+                                  @Value("\${stuvgraph.compat.public-base-url:}") base: String) =
+        LegacyCompatService(content, projects, R2dbcLegacyIndex(db), base)
     @Bean fun assetRepository(db: DatabaseClient): AssetRepository = R2dbcAssetRepository(db)
     @Bean fun mediaService(assets: AssetRepository, storage: MediaStorage, outbox: OutboxRepository, clock: Clock,
                            @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String) =

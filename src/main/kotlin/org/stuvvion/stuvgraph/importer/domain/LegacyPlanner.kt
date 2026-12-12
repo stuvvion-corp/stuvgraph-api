@@ -35,20 +35,28 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             val apiId = LegacyMapping.apiId(g.slug, "Section")
             val top = fieldsByGroup[g.id].orEmpty().filter { it.parentId == null }.sortedBy { it.order }
             val used = hashSetOf<String>()
+            val legacyFields = linkedMapOf<String, Any?>()
             val defs = top.map { f ->
                 val name = unique(LegacyMapping.fieldName(f.name), used).also { fieldNames[f.id] = it }
                 if (f.type.equals("repeater", true)) {
                     val itemApi = LegacyMapping.apiId(g.slug, LegacyMapping.pascal(f.name) + "Item")
                     val subUsed = hashSetOf<String>()
+                    val subLegacy = linkedMapOf<String, Any?>()
                     val subs = fieldsByGroup[g.id].orEmpty().filter { it.parentId == f.id }.sortedBy { it.order }.map { s ->
                         val sn = unique(LegacyMapping.fieldName(s.name), subUsed).also { fieldNames[s.id] = it }
+                        subLegacy[sn] = mapOf("name" to s.name, "type" to s.type)
                         def(sn, s)
                     }
-                    extraComponents += TypeDraft(itemApi, "${g.title} · ${f.label}", null, ContentKind.COMPONENT, subs)
+                    extraComponents += TypeDraft(itemApi, "${g.title} · ${f.label}", null, ContentKind.COMPONENT, subs, legacy = mapOf("fields" to subLegacy))
+                    legacyFields[name] = mapOf("name" to f.name, "type" to f.type, "item" to itemApi)
                     FieldDefinition(name = name, label = f.label, type = FieldType.COMPONENT, component = itemApi, repeatable = true, localized = false, description = f.instructions)
-                } else def(name, f)
+                } else {
+                    legacyFields[name] = mapOf("name" to f.name, "type" to f.type)
+                    def(name, f)
+                }
             }
-            components[g.id] = TypeDraft(apiId, g.title, g.description, ContentKind.COMPONENT, defs, g.active, g.order)
+            components[g.id] = TypeDraft(apiId, g.title, g.description, ContentKind.COMPONENT, defs, g.active, g.order,
+                legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "fields" to legacyFields))
         }
         val allComponents = components.values.map { it.apiId }
 
@@ -86,7 +94,7 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             types += TypeDraft(api, g.title, g.description, ContentKind.COLLECTION, listOf(
                 FieldDefinition(name = "title", label = "Título", type = FieldType.TEXT, required = true),
                 sectionsField(),
-            ), g.active, g.order)
+            ), g.active, g.order, legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "entries" to true))
         }
 
         // ---- Entradas
@@ -162,8 +170,9 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             c.description?.takeIf { it.isNotEmpty() }?.let { v["description"] = it }
             c.metadata?.let { v["metadata"] = it }
             entries += EntryDraft(
-                LegacyMapping.legacyRef("categories", c.id), "category", slugFor("category", c.slug, c.id), EntryStatus.PUBLISHED,
-                mapOf(team.defaultLocale to v), null, null, c.updatedAt ?: now, c.createdAt, c.updatedAt,
+                LegacyMapping.legacyRef("categories", c.id), "category", slugFor("category", c.slug, c.id),
+                if (c.enabled) EntryStatus.PUBLISHED else EntryStatus.DRAFT,
+                mapOf(team.defaultLocale to v), null, null, if (c.enabled) (c.updatedAt ?: now) else null, c.createdAt, c.updatedAt,
                 pendingReferences = c.parentId?.let { mapOf("parent" to LegacyMapping.legacyRef("categories", it)) }.orEmpty(),
             )
         }

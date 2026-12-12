@@ -64,7 +64,11 @@ data class LegacySnapshot(
 
 // ---- Resultado del mapeo -------------------------------------------------------------------------------------------
 
-data class TypeDraft(val apiId: String, val name: String, val description: String?, val kind: ContentKind, val fields: List<FieldDefinition>, val active: Boolean = true, val order: Int = 0)
+/** `legacy`: origen en el PHP (grupo, nombres y tipos originales) para la capa de compatibilidad. */
+data class TypeDraft(
+    val apiId: String, val name: String, val description: String?, val kind: ContentKind, val fields: List<FieldDefinition>,
+    val active: Boolean = true, val order: Int = 0, val legacy: Map<String, Any?>? = null,
+)
 
 data class EntryDraft(
     val legacyRef: String, val typeApiId: String, val slug: String?, val status: EntryStatus, val data: Map<String, Map<String, Any?>>,

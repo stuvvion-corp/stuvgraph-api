@@ -118,7 +118,7 @@ class WebhooksTest {
         assertFailsWith<Exception> { AesGcmSecretCipher(Base64.getEncoder().encodeToString(ByteArray(32) { 9 })).decrypt(a) }
     }
 
-    @Test fun `create returns the secret once and requires webhooks manage`() = runBlocking {
+    @Test fun `create returns the secret once and requires webhooks manage`() = runBlocking<Unit> {
         val created = service.create(admin, "Sitio", "https://hooks.example.com/cms", listOf("entry.*"))
         assertTrue(created.secret.startsWith("whsec_"))
         assertEquals(created.secret, cipher.decrypt(repo.items[created.webhook.id]!!.second))
@@ -127,7 +127,7 @@ class WebhooksTest {
         assertFailsWith<NotFoundException> { service.get(admin.copy(projectId = UUID.randomUUID()), created.webhook.id) }
     }
 
-    @Test fun `fanout is idempotent and delivery is signed like the PHP CMS`() = runBlocking {
+    @Test fun `fanout is idempotent and delivery is signed like the PHP CMS`() = runBlocking<Unit> {
         val created = service.create(admin, "Sitio", "https://hooks.example.com/cms", listOf("entry.published"))
         service.create(admin, "Otro", "https://hooks.example.com/b", listOf("media.*"))
         val fanout = WebhookFanoutHandler(repo, deliveries)
@@ -146,7 +146,7 @@ class WebhooksTest {
         assertTrue(deliveries.rows.single().delivered)
     }
 
-    @Test fun `failures retry with backoff and stop after max attempts`() = runBlocking {
+    @Test fun `failures retry with backoff and stop after max attempts`() = runBlocking<Unit> {
         val w = service.create(admin, "Sitio", "https://hooks.example.com/cms", listOf("*")).webhook
         WebhookFanoutHandler(repo, deliveries).handle(OutboxEvent(UUID.randomUUID(), project, "entry.created", mapOf("entryId" to "e1"), 0))
         sender.status = 500
@@ -159,7 +159,7 @@ class WebhooksTest {
         assertEquals(1, service.deliveries(admin, w.id).size)
     }
 
-    @Test fun `test delivery runs now and inactive webhooks are not called`() = runBlocking {
+    @Test fun `test delivery runs now and inactive webhooks are not called`() = runBlocking<Unit> {
         val w = service.create(admin, "Sitio", "https://hooks.example.com/cms", listOf("*")).webhook
         val result = service.test(admin, w.id)
         assertTrue(result.delivered); assertEquals(WebhookEvents.TEST, sender.calls.single().headers["X-CMS-Event"])

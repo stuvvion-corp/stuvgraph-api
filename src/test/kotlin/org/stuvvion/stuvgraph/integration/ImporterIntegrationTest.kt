@@ -116,6 +116,7 @@ class ImporterIntegrationTest {
                 INSERT INTO cpt_definitions (id, cpt_id, label, name, type, required, translatable, "order", parent_id) VALUES
                   (100, 10, 'Título', 'heading', 'text', true, true, 1, NULL), (102, 10, 'Botones', 'buttons', 'repeater', false, false, 2, NULL),
                   (103, 10, 'Texto', 'label', 'text', false, true, 1, 102), (104, 10, 'Enlace', 'url', 'text', false, false, 2, 102),
+                  (105, 10, 'Imagen', 'image', 'image', false, false, 3, NULL), (106, 10, 'Opciones', 'opts', 'checkbox', false, false, 4, NULL),
                   (110, 11, 'Precio', 'price', 'number', false, false, 1, NULL);
                 INSERT INTO posts (id, team_id, title, content, slug, status, published_at, seo) VALUES
                   (1, 1, '{"es":"Primer post","en":"First post"}', '{"es":"<p>Hola</p>","en":"<p>Hello</p>"}', 'primer-post', 'published', '2026-01-01 10:00:00', '{"title":"SEO"}'),
@@ -124,7 +125,8 @@ class ImporterIntegrationTest {
                 INSERT INTO content_sections (id, team_id, cpt_id, sectionable_id, sectionable_type, "order") VALUES
                   (1000, 1, 10, 1, 'App\Models\Post', 0), (1001, 1, 11, 50, 'App\Models\CptEntry', 0);
                 INSERT INTO content_section_values (content_section_id, cpt_definition_id, row_index, locale, value) VALUES
-                  (1000, 100, 0, 'es', 'Hola'), (1000, 100, 0, 'en', 'Hello'), (1000, 103, 0, 'es', 'Comprar'), (1000, 104, 0, NULL, '/buy'), (1001, 110, 0, NULL, '19.90');
+                  (1000, 100, 0, 'es', 'Hola'), (1000, 100, 0, 'en', 'Hello'), (1000, 103, 0, 'es', 'Comprar'), (1000, 104, 0, NULL, '/buy'), (1001, 110, 0, NULL, '19.90'),
+                  (1000, 105, 0, NULL, '{"id":7,"url":"/storage/7/logo.png"}');
                 INSERT INTO cpt_entries (id, team_id, cpt_id, title, slug, status) VALUES (50, 1, 11, 'Zapato', 'zapato', 'published'), (51, 1, 11, 'Borrado', 'borrado', 'published');
                 UPDATE cpt_entries SET deleted_at = now() WHERE id = 51;
                 INSERT INTO legals (team_id, title, slug, content, is_enabled) VALUES (1, 'Privacidad', 'privacidad', '<p>Datos</p>', true);
@@ -147,7 +149,7 @@ class ImporterIntegrationTest {
     )
 
     @Test
-    fun `imports the Laravel CMS idempotently and serves it through the new API with the old key`() = runBlocking {
+    fun `imports the Laravel CMS idempotently and serves it through the new API with the old key`() = runBlocking<Unit> {
         val first = importer().run()
         val team = first.teams.single()
         assertTrue(first.ok, "informe: $team")
@@ -177,5 +179,50 @@ class ImporterIntegrationTest {
         assertEquals(1L, parentRefs)
         val webhookEvents = db.sql("SELECT count(*) AS c FROM outbox_events WHERE event_type LIKE 'entry.%'").map { r, _ -> (r.get("c") as Number).toLong() }.one().awaitSingle()
         assertEquals(0L, webhookEvents, "la importación no dispara webhooks")
+
+        // ---- Capa de compatibilidad: mismas rutas, ids y forma que el PHP.
+        web.get().uri("/api/v1/posts?locale=en&sort=createdAt").header("Authorization", "Bearer $siteKey").exchange()
+            .expectStatus().isOk.expectHeader().contentType("application/vnd.api+json").expectBody()
+            .jsonPath("$.data.length()").isEqualTo(2)
+            .jsonPath("$.data[?(@.id == '1')].attributes.title").isEqualTo("First post")
+            .jsonPath("$.data[?(@.id == '1')].attributes.status").isEqualTo("published")
+            .jsonPath("$.data[?(@.id == '1')].attributes.sections[0].group_slug").isEqualTo("hero-banner")
+            .jsonPath("$.data[?(@.id == '1')].attributes.sections[0].cpt_id").isEqualTo(10)
+            .jsonPath("$.data[?(@.id == '1')].attributes.sections[0].data.heading").isEqualTo("Hello")
+            .jsonPath("$.data[?(@.id == '1')].attributes.sections[0].data.buttons[0].url").isEqualTo("/buy")
+            .jsonPath("$.data[?(@.id == '1')].attributes.sections[0].data.opts.length()").isEqualTo(0)
+            .jsonPath("$.data[?(@.id == '1')].links.self").isEqualTo("/api/v1/posts/1")
+        val assetId = db.sql("SELECT id FROM assets WHERE legacy_id = 7").map { r, _ -> r.get("id", java.util.UUID::class.java)!! }.one().awaitSingle()
+        web.get().uri("/api/v1/posts/1").header("Authorization", "Bearer $siteKey").header("Accept-Language", "es-ES,es;q=0.9").exchange()
+            .expectStatus().isOk.expectBody()
+            .jsonPath("$.data.id").isEqualTo("1").jsonPath("$.data.type").isEqualTo("posts")
+            .jsonPath("$.data.attributes.title").isEqualTo("Primer post")
+            .jsonPath("$.data.attributes.sections[0].data.buttons[0].label").isEqualTo("Comprar")
+            .jsonPath("$.data.attributes.sections[0].data.image.id").isEqualTo(7)
+            .jsonPath("$.data.attributes.sections[0].data.image.url").isEqualTo("/api/v1/public/media/$assetId/logo.png")
+            .jsonPath("$.data.attributes.publishedAt").isEqualTo("2026-01-01T10:00:00.000000Z")
+        web.get().uri("/api/v1/posts?filter[slug]=primer-post&page[number]=1&page[size]=1").header("Authorization", "Bearer $siteKey").exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.meta.page.total").isEqualTo(1).jsonPath("$.meta.page.perPage").isEqualTo(1)
+            .jsonPath("$.data[0].id").isEqualTo("1")
+        web.get().uri("/api/v1/cpt-entries?filter[cptId]=11").header("Authorization", "Bearer $siteKey").exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1).jsonPath("$.data[0].id").isEqualTo("50")
+            .jsonPath("$.data[0].relationships.cpts.data.id").isEqualTo("11")
+            .jsonPath("$.data[0].attributes.sections[0].data.price").isEqualTo(19.9)
+        web.get().uri("/api/v1/categories?filter[id]=71").header("Authorization", "Bearer $siteKey").exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data[0].attributes.name").isEqualTo("Camisas").jsonPath("$.data[0].attributes.isEnabled").isEqualTo(true)
+        web.get().uri("/api/v1/legals").header("Authorization", "Bearer $siteKey").exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data[0].attributes.title").isEqualTo("Privacidad")
+
+        // Clave sin `drafts:read`: el borrador no aparece (igual que ScopesToVisible del PHP).
+        val publicKey = "cms_live_" + "P".repeat(40)
+        val projectId = team.projectId!!
+        db.sql("INSERT INTO api_keys (project_id, name, environment, key_prefix, token_hash, abilities) VALUES (:p, 'pub', 'live', :pre, :h, ARRAY['entries:read'])")
+            .bind("p", projectId).bind("pre", publicKey.take(16))
+            .bind("h", MessageDigest.getInstance("SHA-256").digest(publicKey.toByteArray()).joinToString("") { "%02x".format(it) })
+            .fetch().rowsUpdated().awaitSingle()
+        web.get().uri("/api/v1/posts").header("Authorization", "Bearer $publicKey").exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1)
+        web.get().uri("/api/v1/posts/2").header("Authorization", "Bearer $publicKey").exchange().expectStatus().isNotFound
+        web.get().uri("/api/v1/posts").exchange().expectStatus().isUnauthorized
     }
 }
