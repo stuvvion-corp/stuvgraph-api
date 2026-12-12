@@ -99,3 +99,12 @@ sobre el contenido importado, con la misma clave API (`Authorization: Bearer cms
 - Visibilidad: sin `drafts:read` solo se ve lo publicado. Diferencia deliberada: `cpt-entries` también se filtra (el PHP mostraba borradores).
 - Fechas con el formato de Carbon (`2026-01-01T10:00:00.000000Z`), `Content-Type: application/vnd.api+json`.
 - Pendiente: `cpts`, `cpt-definitions`, `settings`, `media-*`, `users` y GraphQL de Lighthouse siguen en el PHP.
+
+## Studio: entrada desde Manager (SSO)
+
+`POST /api/v1/sso/exchange` (público) `{"code":"<código de ?code=>"}` → `200 {"accessToken","tokenType":"Bearer","expiresIn",user:{id,email,displayName,role,organizationId,organizationSlug,organizationName}}`
+o `401 {"code":"invalid_code"}`. stuvgraph-api canjea el código en Management (`POST /api/v1/tenant/sso/validate`, cuenta de
+servicio `stuvvion-stuvgraph` con scope `tenant:sso:validate`) y emite una sesión de Studio: JWT HS256, issuer
+`stuvgraph-studio`, mismos claims que el de cliente de Management (`sub`, `org_id`, `role`), 8 h (`stuvgraph.studio.session-ttl`),
+sin refresh. La clave se deriva de `STUVGRAPH_ENCRYPTION_KEY`; sin ella responde `503`. Esa sesión se usa como cualquier
+JWT de panel (`Authorization: Bearer` + `X-Project-Id`). CORS admite `X-Correlation-Id`.

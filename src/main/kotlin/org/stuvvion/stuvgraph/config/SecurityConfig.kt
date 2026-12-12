@@ -26,6 +26,7 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidator
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult
 import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.security.oauth2.jwt.JwtValidators
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder
 import org.springframework.security.web.server.SecurityWebFilterChain
@@ -38,6 +39,7 @@ import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource
 import org.stuvvion.stuvgraph.access.adapter.input.web.OrganizationAuthentication
 import org.stuvvion.stuvgraph.access.adapter.input.web.PendingCredential
 import org.stuvvion.stuvgraph.access.adapter.input.web.ProjectAuthentication
+import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssuer
 import org.stuvvion.stuvgraph.access.application.AccessService
 import org.stuvvion.stuvgraph.access.domain.PanelUser
 import reactor.core.publisher.Mono
@@ -113,7 +115,7 @@ class SecurityConfig {
         val cors = CorsConfiguration().apply {
             allowedOrigins = origins.filter { it.isNotBlank() }
             allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Locale", "X-Project-Id")
+            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Locale", "X-Project-Id", "X-Correlation-Id")
             maxAge = 600
         }
         val source = UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", cors) }
@@ -121,7 +123,7 @@ class SecurityConfig {
             .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
             .cors { it.configurationSource(source) }
             .addFilterAt(filter, SecurityWebFiltersOrder.AUTHENTICATION)
-            .authorizeExchange { it.pathMatchers(HttpMethod.OPTIONS).permitAll().anyExchange().authenticated() }
+            .authorizeExchange { it.pathMatchers(HttpMethod.OPTIONS).permitAll().pathMatchers(HttpMethod.POST, "/api/v1/sso/exchange").permitAll().anyExchange().authenticated() }
             .exceptionHandling { it.authenticationEntryPoint(HttpStatusServerEntryPoint(HttpStatus.UNAUTHORIZED)) }
             .build()
     }
@@ -131,20 +133,35 @@ class SecurityConfig {
         http.csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
             .authorizeExchange { it.pathMatchers("/actuator/health", "/actuator/health/**").permitAll().anyExchange().denyAll() }.build()
 
-    /** JWT de cliente de Management: firma (JWKS), caducidad, issuer, `org_id` UUID y `role` obligatorios. */
+    /**
+     * JWT del panel: el de cliente de Management (RS256, JWKS, issuer de Management) o la sesión de Studio emitida
+     * tras el SSO (HS256, issuer `stuvgraph-studio`). En ambos: firma, caducidad, issuer, `org_id` UUID, `role` y `sub`.
+     */
     @Bean
     fun tenantJwtDecoder(
         @Value("\${stuvgraph.security.jwks-uri}") jwksUri: String,
         @Value("\${stuvgraph.security.tenant-issuer:stuvvion-management-tenant}") issuer: String,
+        @Value("\${stuvgraph.security.encryption-key:}") encryptionKey: String,
     ): ReactiveJwtDecoder {
-        val decoder = NimbusReactiveJwtDecoder.withJwkSetUri(jwksUri).build()
         val claims = OAuth2TokenValidator<Jwt> { jwt ->
             val org = jwt.getClaimAsString("org_id")
             val ok = org != null && runCatching { UUID.fromString(org) }.isSuccess && !jwt.getClaimAsString("role").isNullOrBlank() && !jwt.subject.isNullOrBlank()
             if (ok) OAuth2TokenValidatorResult.success() else OAuth2TokenValidatorResult.failure(OAuth2Error("invalid_token", "missing organization, role or subject", null))
         }
-        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer(issuer), claims))
-        return decoder
+        val management = NimbusReactiveJwtDecoder.withJwkSetUri(jwksUri).build().apply {
+            setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer(issuer), claims))
+        }
+        val studioKey = HmacStudioTokenIssuer.deriveKey(encryptionKey) ?: return management
+        val studio = NimbusReactiveJwtDecoder.withSecretKey(studioKey).macAlgorithm(MacAlgorithm.HS256).build().apply {
+            setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer(HmacStudioTokenIssuer.ISSUER), claims))
+        }
+        // La cabecera `alg` decide el verificador: nunca se prueba una firma HS256 contra las claves RSA ni al revés.
+        return ReactiveJwtDecoder { token -> if (isHmac(token)) studio.decode(token) else management.decode(token) }
     }
+
+    private fun isHmac(token: String): Boolean = runCatching {
+        val header = String(java.util.Base64.getUrlDecoder().decode(token.substringBefore('.')))
+        Regex("\"alg\"\\s*:\\s*\"HS256\"").containsMatchIn(header)
+    }.getOrDefault(false)
 }
 

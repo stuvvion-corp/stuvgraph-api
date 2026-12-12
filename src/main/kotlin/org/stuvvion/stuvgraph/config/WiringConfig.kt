@@ -30,6 +30,9 @@ import org.stuvvion.stuvgraph.content.adapter.output.persistence.R2dbcEntryRepos
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.port.ContentTypeRepository
 import org.stuvvion.stuvgraph.content.application.port.EntryRepository
+import org.stuvvion.stuvgraph.access.adapter.output.management.ManagementLaunchCodeValidator
+import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssuer
+import org.stuvvion.stuvgraph.access.application.StudioSessionService
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementEntitlementSource
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementUsageReporter
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ServiceTokenProvider
@@ -95,6 +98,16 @@ class WiringConfig {
         @Value("\${stuvgraph.management.client-id:stuvvion-stuvgraph}") clientId: String,
         @Value("\${stuvgraph.management.client-secret:}") secret: String,
     ) = ServiceTokenProvider(web, tokenUrl, clientId, secret, clock)
+
+    // ---- Studio: entrada desde Manager (código de un solo uso) y sesión propia del panel
+    @Bean fun studioTokenIssuer(
+        clock: Clock,
+        @Value("\${stuvgraph.security.encryption-key:}") key: String,
+        @Value("\${stuvgraph.studio.session-ttl:PT8H}") ttl: Duration,
+    ) = HmacStudioTokenIssuer(HmacStudioTokenIssuer.deriveKey(key), ttl, clock)
+
+    @Bean fun studioSessionService(web: WebClient, tokens: ServiceTokenProvider, issuer: HmacStudioTokenIssuer) =
+        StudioSessionService(ManagementLaunchCodeValidator(web) { force -> tokens.token(force) }, issuer)
 
     /** `stuvgraph.management.enabled=false` SOLO en desarrollo local: concede todo sin consultar a Management. */
     @Bean fun entitlementSource(
