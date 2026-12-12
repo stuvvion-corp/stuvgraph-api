@@ -60,6 +60,9 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookFanoutHandler
 import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
 import org.stuvvion.stuvgraph.webhooks.application.WebhookService
 import java.net.URI
+import org.stuvvion.stuvgraph.workspace.adapter.output.persistence.R2dbcApiKeyAdminRepository
+import org.stuvvion.stuvgraph.workspace.adapter.output.persistence.R2dbcProjectAdminRepository
+import org.stuvvion.stuvgraph.workspace.application.WorkspaceService
 import org.stuvvion.stuvgraph.compat.adapter.output.persistence.R2dbcLegacyIndex
 import org.stuvvion.stuvgraph.compat.application.LegacyCompatService
 import org.stuvvion.stuvgraph.media.adapter.input.scheduler.MediaScheduler
@@ -146,6 +149,9 @@ class WiringConfig {
         webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, clock: Clock,
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
     ) = WebhookDispatcher(webhooks, deliveries, cipher, WebClientWebhookSender(allowPrivate), { JsonCodec.mapper.writeValueAsBytes(it) }, clock)
+    @Bean fun workspaceService(db: DatabaseClient, clock: Clock) =
+        WorkspaceService(R2dbcProjectAdminRepository(db), R2dbcApiKeyAdminRepository(db), clock)
+
     @Bean fun webhookService(
         webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, dispatcher: WebhookDispatcher,
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,

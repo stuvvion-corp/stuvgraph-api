@@ -20,6 +20,18 @@ Errores: `{code, message, errors?}` — `401`, `403 forbidden`, `402 plan_requir
 
 Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes": {contentType, slug, status, locale, values, seo, version, publishAt, publishedAt, createdAt, updatedAt}}}`. Listas: `data: [...]`, `meta.page {currentPage, perPage, total, lastPage}`. Página máx. 100.
 
+## Panel: sesión, proyectos y claves API
+Para el panel (`stuvgraph-app`), con JWT de cliente de Management. Si la organización aún no tiene proyectos y no se envía `X-Project-Id`, la sesión es "de organización": `/session` y `/projects` responden y el resto devuelve `403 no project context`.
+
+| Método y ruta | Quién |
+|---|---|
+| `GET /session` → `{subject, organizationId, role, canManage, projectId?, abilities}` | cualquier usuario del panel |
+| `GET /projects` (de su organización) | cualquier usuario del panel |
+| `POST /projects` `{name, slug?, defaultLocale, locales}` · `PATCH /projects/{id}` `{name, defaultLocale, locales}` | rol `OWNER`/`ADMIN` (`409` si el slug existe) |
+| `GET /api-keys` (`meta.abilities` = habilidades asignables) · `POST /api-keys` `{name, environment: live|test, abilities, expiresAt?}` · `DELETE /api-keys/{id}` (revoca) | rol `OWNER`/`ADMIN` con JWT; nunca con una clave `cms_*` |
+
+El token `cms_<env>_…` se devuelve solo en la respuesta de `POST /api-keys` (`attributes.token`); en la base queda su SHA-256.
+
 ## Definición de campos
 ```json
 {"name": "title", "label": "Título", "type": "TEXT", "required": true, "localized": true, "unique": false,
