@@ -147,7 +147,7 @@ class AiService(
     suspend fun guard(ctx: ProjectContext) {
         ctx.require(Abilities.AI_USE)
         val e = gate.forOrganization(ctx.organizationId)
-        if (!e.hasModule("ai")) throw EntitlementException("AI is not included in the organization's plan")
+        if (!(e.hasModule("ai") || e.hasModule("ai_insights"))) throw EntitlementException("AI is not included in the organization's plan")
         val cap = e.aiTokensMonthly ?: return
         if (ledger.tokensUsedSince(ctx.organizationId, monthStart()) < cap) return
         // Cuota del plan agotada: se sigue con créditos prepagados o, si la organización lo eligió, cobrando en la próxima factura.
