@@ -59,7 +59,7 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             components[g.id] = TypeDraft(apiId, g.title, g.description, ContentKind.COMPONENT, defs, g.active, g.order,
                 legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "fields" to legacyFields),
                 meta = mapOf(
-                    "group" to mapOf("slug" to g.slug, "contentType" to "any", "standalone" to g.standalone),
+                    "group" to mapOf("slug" to g.slug, "contentType" to g.contentType, "standalone" to g.standalone, "label" to g.standaloneLabel, "icon" to g.standaloneIcon),
                     "fields" to legacyFields.mapValues { (_, v) -> mapOf("ui" to ((v as Map<*, *>)["type"] as String).lowercase()) },
                 ))
         }

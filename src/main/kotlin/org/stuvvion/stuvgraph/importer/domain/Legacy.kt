@@ -12,7 +12,10 @@ import org.stuvvion.stuvgraph.content.domain.FieldType
 data class LegacyTeam(val id: Long, val name: String, val slug: String, val organizationId: UUID?, val defaultLocale: String, val locales: List<String>)
 
 /** `cpts`: grupo de campos. Si es standalone (o tiene entradas) también es una colección. */
-data class LegacyGroup(val id: Long, val teamId: Long, val title: String, val slug: String, val description: String?, val active: Boolean, val order: Int, val standalone: Boolean)
+data class LegacyGroup(
+    val id: Long, val teamId: Long, val title: String, val slug: String, val description: String?, val active: Boolean, val order: Int, val standalone: Boolean,
+    val contentType: String = "any", val standaloneLabel: String? = null, val standaloneIcon: String? = null,
+)
 
 /** `cpt_definitions`. `parentId` != null → subcampo de un repetidor. */
 data class LegacyField(
