@@ -47,7 +47,8 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
                         subLegacy[sn] = mapOf("name" to s.name, "type" to s.type)
                         def(sn, s)
                     }
-                    extraComponents += TypeDraft(itemApi, "${g.title} · ${f.label}", null, ContentKind.COMPONENT, subs, legacy = mapOf("fields" to subLegacy))
+                    extraComponents += TypeDraft(itemApi, "${g.title} · ${f.label}", null, ContentKind.COMPONENT, subs, legacy = mapOf("fields" to subLegacy),
+                        meta = mapOf("item" to true, "fields" to subLegacy.mapValues { (_, v) -> mapOf("ui" to ((v as Map<*, *>)["type"] as String).lowercase()) }))
                     legacyFields[name] = mapOf("name" to f.name, "type" to f.type, "item" to itemApi)
                     FieldDefinition(name = name, label = f.label, type = FieldType.COMPONENT, component = itemApi, repeatable = true, localized = false, description = f.instructions)
                 } else {
@@ -56,7 +57,11 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
                 }
             }
             components[g.id] = TypeDraft(apiId, g.title, g.description, ContentKind.COMPONENT, defs, g.active, g.order,
-                legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "fields" to legacyFields))
+                legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "fields" to legacyFields),
+                meta = mapOf(
+                    "group" to mapOf("slug" to g.slug, "contentType" to "any", "standalone" to g.standalone),
+                    "fields" to legacyFields.mapValues { (_, v) -> mapOf("ui" to ((v as Map<*, *>)["type"] as String).lowercase()) },
+                ))
         }
         val allComponents = components.values.map { it.apiId }
 
@@ -69,12 +74,12 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             FieldDefinition(name = "content", label = "Contenido", type = FieldType.RICH_TEXT, localized = true),
             sectionsField(),
         )
-        types += TypeDraft("post", "Posts", null, ContentKind.COLLECTION, docFields)
-        types += TypeDraft("page", "Páginas", null, ContentKind.COLLECTION, docFields)
+        types += TypeDraft("post", "Posts", null, ContentKind.COLLECTION, docFields, meta = mapOf("system" to true))
+        types += TypeDraft("page", "Páginas", null, ContentKind.COLLECTION, docFields, meta = mapOf("system" to true))
         types += TypeDraft("legal", "Legales", null, ContentKind.COLLECTION, listOf(
             FieldDefinition(name = "title", label = "Título", type = FieldType.TEXT, required = true),
             FieldDefinition(name = "content", label = "Contenido", type = FieldType.RICH_TEXT),
-        ))
+        ), meta = mapOf("system" to true))
         types += TypeDraft("category", "Categorías", null, ContentKind.COLLECTION, listOf(
             FieldDefinition(name = "name", label = "Nombre", type = FieldType.TEXT, required = true),
             FieldDefinition(name = "description", label = "Descripción", type = FieldType.RICH_TEXT),
@@ -82,7 +87,7 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             FieldDefinition(name = "enabled", label = "Activa", type = FieldType.BOOLEAN),
             FieldDefinition(name = "parent", label = "Categoría padre", type = FieldType.REFERENCE, references = listOf("category")),
             FieldDefinition(name = "metadata", label = "Metadatos", type = FieldType.JSON),
-        ))
+        ), meta = mapOf("system" to true))
 
         val entryGroups = snapshot.cptEntries.filter { it.teamId == team.id }.map { it.groupId }.toSet()
         val collections = hashMapOf<Long, String>()
@@ -94,7 +99,8 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             types += TypeDraft(api, g.title, g.description, ContentKind.COLLECTION, listOf(
                 FieldDefinition(name = "title", label = "Título", type = FieldType.TEXT, required = true),
                 sectionsField(),
-            ), g.active, g.order, legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "entries" to true))
+            ), g.active, g.order, legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "entries" to true),
+                meta = mapOf("module" to mapOf("group" to components.getValue(g.id).apiId)))
         }
 
         // ---- Entradas

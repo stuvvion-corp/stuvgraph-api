@@ -68,6 +68,8 @@ data class LegacySnapshot(
 data class TypeDraft(
     val apiId: String, val name: String, val description: String?, val kind: ContentKind, val fields: List<FieldDefinition>,
     val active: Boolean = true, val order: Int = 0, val legacy: Map<String, Any?>? = null,
+    /** Metadatos del editor del panel (grupo de campos, widget de cada campo). */
+    val meta: Map<String, Any?> = emptyMap(),
 )
 
 data class EntryDraft(

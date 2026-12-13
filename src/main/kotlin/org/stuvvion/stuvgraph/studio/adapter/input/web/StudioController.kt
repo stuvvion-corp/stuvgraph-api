@@ -100,6 +100,17 @@ class StudioController(
             .body(bytes)
     }
 
+    /** La misma copia sin comprimir (JSON), para descargarla desde el panel web. */
+    @GetMapping("/backups/{id}/content", produces = ["application/json"])
+    suspend fun content(auth: Authentication, @PathVariable id: UUID): ResponseEntity<ByteArray> {
+        val (info, bytes) = backups.download(auth.projectContext(), id)
+        val json = java.util.zip.GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
+        return ResponseEntity.ok()
+            .contentType(MediaType.APPLICATION_JSON)
+            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"${info.fileName.removeSuffix(".gz")}\"")
+            .body(json)
+    }
+
     @DeleteMapping("/backups/{id}") @ResponseStatus(HttpStatus.NO_CONTENT)
     suspend fun deleteBackup(auth: Authentication, @PathVariable id: UUID) = backups.delete(auth.projectContext(), id)
 }
