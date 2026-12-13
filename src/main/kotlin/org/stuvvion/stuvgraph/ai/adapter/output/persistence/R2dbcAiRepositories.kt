@@ -38,6 +38,11 @@ class R2dbcAiLedger(private val db: DatabaseClient) : AiLedger {
         db.sql("UPDATE ai_generations SET reported_at = now() WHERE id = :id").bind("id", id).fetch().awaitRowsUpdated()
     }
 
+    override suspend fun callsSince(organizationId: UUID, op: AiOperation, since: Instant): Long =
+        db.sql("SELECT count(*) AS c FROM ai_generations WHERE organization_id = :o AND operation = :op AND created_at >= :s AND status = 'SUCCEEDED'")
+            .bind("o", organizationId).bind("op", op.name).bind("s", OffsetDateTime.ofInstant(since, ZoneOffset.UTC))
+            .map { r, _ -> (r.get("c", Number::class.java) ?: 0).toLong() }.one().awaitSingle()
+
     override suspend fun creditBalance(organizationId: UUID): Long =
         db.sql("SELECT coalesce(sum(delta), 0) AS b FROM ai_credit_ledger WHERE organization_id = :o").bind("o", organizationId)
             .map { r, _ -> (r.get("b", Number::class.java) ?: 0).toLong() }.one().awaitSingle()

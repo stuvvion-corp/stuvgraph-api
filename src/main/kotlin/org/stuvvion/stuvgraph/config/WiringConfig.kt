@@ -17,6 +17,7 @@ import org.stuvvion.stuvgraph.access.application.AccessService
 import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockEmbedder
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockTextModel
+import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.RoutingTextModel
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcAiLedger
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcEmbeddingStore
 import org.stuvvion.stuvgraph.ai.application.AiLimits
@@ -150,16 +151,23 @@ class WiringConfig {
         ContentService(types, entries, projects, OutboxContentEvents(outbox), PlanContentLimits(gate, db), clock)
 
     // ---- IA (Amazon Bedrock)
-    @Bean fun textModel(chatModel: ChatModel, @Value("\${stuvgraph.ai.chat-model}") modelId: String): TextModel =
-        BedrockTextModel(ChatClient.create(chatModel), modelId)
+    @Bean fun textModel(
+        chatModel: ChatModel, @Value("\${stuvgraph.ai.chat-model}") modelId: String,
+        @Value("\${stuvgraph.ai.vision-model:}") visionId: String,
+    ): TextModel {
+        val client = ChatClient.create(chatModel)
+        val text = BedrockTextModel(client, modelId)
+        return if (visionId.isBlank() || visionId == modelId) text else RoutingTextModel(text, BedrockTextModel(client, visionId))
+    }
 
     @Bean fun embedder(embeddingModel: EmbeddingModel, @Value("\${stuvgraph.ai.embedding-model}") modelId: String): Embedder = BedrockEmbedder(embeddingModel, modelId)
 
     @Bean fun aiLedger(db: DatabaseClient): AiLedger = R2dbcAiLedger(db)
 
     @Bean fun aiService(model: TextModel, ledger: AiLedger, gate: EntitlementsGate, content: ContentService, clock: Clock,
-                        @Value("\${stuvgraph.ai.max-output-tokens:2000}") maxOut: Int) =
-        AiService(model, ledger, gate, content, clock, AiLimits(maxOutputTokens = maxOut))
+                        @Value("\${stuvgraph.ai.max-output-tokens:2000}") maxOut: Int,
+                        @Value("\${stuvgraph.ai.vision-monthly-limit:30}") visionLimit: Int) =
+        AiService(model, ledger, gate, content, clock, AiLimits(maxOutputTokens = maxOut, visionMonthlyLimit = visionLimit))
 
     @Bean fun semanticSearchService(embedder: Embedder, db: DatabaseClient, entries: EntryRepository, types: ContentTypeRepository, projects: ProjectRepository, content: ContentService, ai: AiService) =
         SemanticSearchService(embedder, R2dbcEmbeddingStore(db), entries, types, projects, content, ai)

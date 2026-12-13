@@ -34,7 +34,7 @@ import tools.jackson.core.type.TypeReference
 
 data class Credits(val planCap: Long?, val usedThisMonth: Long, val creditBalance: Long, val overageMode: String)
 
-data class AiLimits(val maxInputChars: Int = 20_000, val maxOutputTokens: Int = 2_000)
+data class AiLimits(val maxInputChars: Int = 20_000, val maxOutputTokens: Int = 2_000, val visionMonthlyLimit: Int = 30)
 
 /**
  * IA de contenido sobre Amazon Bedrock. Reglas comunes a todas las operaciones:
@@ -122,6 +122,10 @@ class AiService(
     suspend fun altText(ctx: ProjectContext, image: ImageInput, locale: String): AiDraft<String> {
         if (image.mimeType !in IMAGE_TYPES) throw InvalidInputException("unsupported image type ${image.mimeType}")
         if (image.bytes.size > MAX_IMAGE_BYTES) throw InvalidInputException("image larger than 3.75 MB")
+        guard(ctx)
+        if (ledger.callsSince(ctx.organizationId, AiOperation.ALT_TEXT, monthStart()) >= limits.visionMonthlyLimit) {
+            throw QuotaExceededException("monthly image-description limit reached (${limits.visionMonthlyLimit})")
+        }
         val (r, id) = run(ctx, AiOperation.ALT_TEXT, TextRequest(Prompts.altText(locale), "Describe la imagen adjunta.", 200, 0.2, image))
         return AiDraft(r.text.trim().removeSurrounding("\"").take(160), r.usage, r.model, id)
     }

@@ -7,6 +7,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.stuvvion.stuvgraph.access.domain.Abilities
+import org.stuvvion.stuvgraph.ai.application.AiLimits
 import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.domain.AiOperation
 import org.stuvvion.stuvgraph.ai.domain.ImageInput
@@ -64,6 +65,13 @@ class AiServiceTest {
         ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es")            // sin créditos pero con cobro en la próxima factura
         assertEquals(0, ledger.credits)
         assertFailsWith<ForbiddenOperationException> { ai.addCredits(w.ctx(Abilities.AI_USE), 10, "GRANT", null) }
+    }
+
+    @Test fun `image descriptions are capped per month`() = runTest {
+        val limited = AiService(model, ledger, gate, w.content, w.clock, AiLimits(visionMonthlyLimit = 1))
+        model.reply = "Una foto"
+        limited.altText(w.ctx(), ImageInput(ByteArray(10), "image/png"), "es")
+        assertFailsWith<QuotaExceededException> { limited.altText(w.ctx(), ImageInput(ByteArray(10), "image/png"), "es") }
     }
 
     @Test fun `structured outputs are parsed and filtered to known keys`() = runTest {
