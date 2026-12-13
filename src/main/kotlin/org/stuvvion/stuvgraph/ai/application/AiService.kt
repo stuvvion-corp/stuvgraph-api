@@ -32,6 +32,8 @@ import org.stuvvion.stuvgraph.shared.domain.QuotaExceededException
 import org.stuvvion.stuvgraph.shared.domain.UpstreamUnavailableException
 import tools.jackson.core.type.TypeReference
 
+data class Credits(val planCap: Long?, val usedThisMonth: Long, val creditBalance: Long, val overageMode: String)
+
 data class AiLimits(val maxInputChars: Int = 20_000, val maxOutputTokens: Int = 2_000)
 
 /**
@@ -68,6 +70,7 @@ class AiService(
             }
             ok = true
         } finally {
+            if (ok) settleCredits(ctx, usage)
             ledger.record(ctx.projectId, ctx.organizationId, ctx.actor, AiOperation.GENERATE, model.modelId, usage, if (ok) "SUCCEEDED" else "FAILED")
         }
     }
@@ -142,8 +145,45 @@ class AiService(
         val e = gate.forOrganization(ctx.organizationId)
         if (!e.hasModule("ai")) throw EntitlementException("AI is not included in the organization's plan")
         val cap = e.aiTokensMonthly ?: return
-        val monthStart = LocalDate.now(clock.withZone(ZoneOffset.UTC)).withDayOfMonth(1).atStartOfDay().toInstant(ZoneOffset.UTC)
-        if (ledger.tokensUsedSince(ctx.organizationId, monthStart) >= cap) throw QuotaExceededException("monthly AI token quota reached")
+        if (ledger.tokensUsedSince(ctx.organizationId, monthStart()) < cap) return
+        // Cuota del plan agotada: se sigue con créditos prepagados o, si la organización lo eligió, cobrando en la próxima factura.
+        if (ledger.creditBalance(ctx.organizationId) > 0) return
+        if (ledger.overageMode(ctx.organizationId) == "BILL_NEXT_INVOICE") return
+        throw QuotaExceededException("monthly AI token quota reached: buy token credits or enable billing the excess on the next invoice")
+    }
+
+    private fun monthStart() = LocalDate.now(clock.withZone(ZoneOffset.UTC)).withDayOfMonth(1).atStartOfDay().toInstant(ZoneOffset.UTC)
+
+    /** Descuenta de los créditos los tokens que superan la cuota del plan. El resto se factura (uso reportado a Management). */
+    private suspend fun settleCredits(ctx: ProjectContext, usage: Usage) {
+        val cap = gate.forOrganization(ctx.organizationId).aiTokensMonthly ?: return
+        val total = usage.inputTokens.toLong() + usage.outputTokens
+        if (total <= 0) return
+        val used = ledger.tokensUsedSince(ctx.organizationId, monthStart())
+        val over = (used + total - maxOf(cap, used)).coerceAtLeast(0)
+        if (over == 0L) return
+        val debit = minOf(over, ledger.creditBalance(ctx.organizationId).coerceAtLeast(0))
+        if (debit > 0) ledger.addCredit(ctx.organizationId, -debit, "USAGE", null, ctx.actor)
+    }
+
+    suspend fun credits(ctx: ProjectContext): Credits {
+        ctx.require(Abilities.AI_USE)
+        val e = gate.forOrganization(ctx.organizationId)
+        return Credits(e.aiTokensMonthly, ledger.tokensUsedSince(ctx.organizationId, monthStart()), ledger.creditBalance(ctx.organizationId), ledger.overageMode(ctx.organizationId))
+    }
+
+    suspend fun setOverageMode(ctx: ProjectContext, mode: String) {
+        ctx.require(Abilities.AI_CREDITS_MANAGE)
+        if (mode != "BLOCK" && mode != "BILL_NEXT_INVOICE") throw InvalidInputException("mode must be BLOCK or BILL_NEXT_INVOICE")
+        ledger.setOverageMode(ctx.organizationId, mode)
+    }
+
+    /** Alta de créditos (compra confirmada o regalo). Solo administradores. */
+    suspend fun addCredits(ctx: ProjectContext, tokens: Long, kind: String, note: String?) {
+        ctx.require(Abilities.AI_CREDITS_MANAGE)
+        if (tokens !in 1..1_000_000_000L) throw InvalidInputException("tokens must be between 1 and 1,000,000,000")
+        if (kind != "PURCHASE" && kind != "GRANT") throw InvalidInputException("kind must be PURCHASE or GRANT")
+        ledger.addCredit(ctx.organizationId, tokens, kind, note, ctx.actor)
     }
 
     suspend fun record(ctx: ProjectContext, op: AiOperation, modelId: String, usage: Usage): UUID =
@@ -157,6 +197,7 @@ class AiService(
             ledger.record(ctx.projectId, ctx.organizationId, ctx.actor, op, model.modelId, Usage.ZERO, "FAILED")
             throw UpstreamUnavailableException("AI provider unavailable; try again")
         }
+        settleCredits(ctx, result.usage)
         val id = ledger.record(ctx.projectId, ctx.organizationId, ctx.actor, op, result.model, result.usage, "SUCCEEDED")
         return result to id
     }

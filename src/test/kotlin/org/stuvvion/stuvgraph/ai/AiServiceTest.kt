@@ -52,6 +52,20 @@ class AiServiceTest {
         assertFailsWith<QuotaExceededException> { ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es") }
     }
 
+    @Test fun `exceeding the plan quota uses credits, then can bill the next invoice, otherwise blocks`() = runTest {
+        gate.value = OrgEntitlements(true, setOf("ai"), null, null, 150)
+        ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es")            // 150 tokens: cuota agotada
+        assertFailsWith<QuotaExceededException> { ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es") }
+        ai.addCredits(w.ctx(), 400, "PURCHASE", null)
+        ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es")            // consume 150 de créditos
+        assertEquals(250, ledger.credits)
+        ai.setOverageMode(w.ctx(), "BILL_NEXT_INVOICE")
+        ledger.credits = 0
+        ai.rewrite(w.ctx(), "hola", RewriteStyle.FORMAL, "es")            // sin créditos pero con cobro en la próxima factura
+        assertEquals(0, ledger.credits)
+        assertFailsWith<ForbiddenOperationException> { ai.addCredits(w.ctx(Abilities.AI_USE), 10, "GRANT", null) }
+    }
+
     @Test fun `structured outputs are parsed and filtered to known keys`() = runTest {
         model.reply = "```json\n{\"title\": \"Hello\", \"body\": \"World\", \"extra\": \"x\"}\n```"
         assertEquals(mapOf("title" to "Hello", "body" to "World"), ai.translate(w.ctx(), mapOf("title" to "Hola", "body" to "Mundo"), "es", "en").result)

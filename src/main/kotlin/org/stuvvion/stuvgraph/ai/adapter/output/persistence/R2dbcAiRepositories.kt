@@ -37,6 +37,26 @@ class R2dbcAiLedger(private val db: DatabaseClient) : AiLedger {
     override suspend fun markReported(id: UUID) {
         db.sql("UPDATE ai_generations SET reported_at = now() WHERE id = :id").bind("id", id).fetch().awaitRowsUpdated()
     }
+
+    override suspend fun creditBalance(organizationId: UUID): Long =
+        db.sql("SELECT coalesce(sum(delta), 0) AS b FROM ai_credit_ledger WHERE organization_id = :o").bind("o", organizationId)
+            .map { r, _ -> (r.get("b", Number::class.java) ?: 0).toLong() }.one().awaitSingle()
+
+    override suspend fun addCredit(organizationId: UUID, tokens: Long, kind: String, note: String?, actor: String) {
+        db.sql("INSERT INTO ai_credit_ledger (organization_id, delta, kind, note, actor) VALUES (:o, :d, :k, :n, :a)")
+            .bind("o", organizationId).bind("d", tokens).bind("k", kind).bind("a", actor.take(200))
+            .let { if (note == null) it.bindNull("n", String::class.java) else it.bind("n", note.take(500)) }
+            .fetch().awaitRowsUpdated()
+    }
+
+    override suspend fun overageMode(organizationId: UUID): String =
+        db.sql("SELECT overage_mode FROM ai_credit_settings WHERE organization_id = :o").bind("o", organizationId)
+            .map { r, _ -> r.get("overage_mode", String::class.java)!! }.one().awaitSingleOrNull() ?: "BLOCK"
+
+    override suspend fun setOverageMode(organizationId: UUID, mode: String) {
+        db.sql("INSERT INTO ai_credit_settings (organization_id, overage_mode) VALUES (:o, :m) ON CONFLICT (organization_id) DO UPDATE SET overage_mode = :m, updated_at = now()")
+            .bind("o", organizationId).bind("m", mode).fetch().awaitRowsUpdated()
+    }
 }
 
 /** pgvector por R2DBC: el vector viaja como literal de texto `[x,y,…]` con cast `::vector` (sin códec binario). */

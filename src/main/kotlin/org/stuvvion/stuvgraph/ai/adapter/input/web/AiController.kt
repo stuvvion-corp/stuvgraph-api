@@ -17,6 +17,7 @@ import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
@@ -46,6 +47,8 @@ data class GenerateRequest(
 data class RewriteRequest(@field:NotBlank @field:Size(max = 20_000) val text: String, val style: RewriteStyle, @field:Size(max = 10) val locale: String? = null)
 data class TranslateRequest(@field:Size(min = 1, max = 50) val values: Map<String, String>, @field:NotBlank val from: String, @field:NotBlank val to: String)
 data class SeoRequest(@field:NotBlank @field:Size(max = 300) val title: String, @field:NotBlank @field:Size(max = 20_000) val body: String, @field:Size(max = 10) val locale: String? = null)
+data class AddCreditsRequest(@field:Min(1) val tokens: Long, @field:NotBlank val kind: String, @field:Size(max = 500) val note: String? = null)
+data class OverageRequest(@field:NotBlank val mode: String)
 data class ContentModelRequest(@field:NotBlank @field:Size(max = 2_000) val description: String)
 
 /** IA de contenido (Amazon Bedrock). Todas las respuestas son borradores con el id de generación para auditoría. */
@@ -76,6 +79,21 @@ class AiController(private val ai: AiService, private val search: SemanticSearch
     @PostMapping("/ai/translate")
     suspend fun translate(auth: Authentication, @Valid @RequestBody body: TranslateRequest) =
         ai.translate(auth.projectContext(), body.values, body.from, body.to)
+
+    @GetMapping("/ai/credits")
+    suspend fun credits(auth: Authentication) = ai.credits(auth.projectContext())
+
+    @PostMapping("/ai/credits")
+    suspend fun addCredits(auth: Authentication, @Valid @RequestBody body: AddCreditsRequest): Any {
+        ai.addCredits(auth.projectContext(), body.tokens, body.kind, body.note)
+        return ai.credits(auth.projectContext())
+    }
+
+    @PutMapping("/ai/credits/overage")
+    suspend fun overage(auth: Authentication, @Valid @RequestBody body: OverageRequest): Any {
+        ai.setOverageMode(auth.projectContext(), body.mode)
+        return ai.credits(auth.projectContext())
+    }
 
     @PostMapping("/ai/seo")
     suspend fun seo(auth: Authentication, @Valid @RequestBody body: SeoRequest) =
