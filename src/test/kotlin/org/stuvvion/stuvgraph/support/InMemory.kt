@@ -124,6 +124,7 @@ class FakeLedger : AiLedger {
     override suspend fun record(projectId: UUID, organizationId: UUID, actor: String, op: AiOperation, model: String, usage: Usage, status: String): UUID { records += Rec(organizationId, op, usage, status); return UUID.randomUUID() }
     override suspend fun unreported(limit: Int) = emptyList<LedgerItem>()
     override suspend fun markReported(id: UUID) = Unit
+    override suspend fun callsSince(organizationId: UUID, op: AiOperation, since: Instant) = records.count { it.org == organizationId && it.op == op && it.status == "SUCCEEDED" }.toLong()
     var credits = 0L
     var mode = "BLOCK"
     override suspend fun creditBalance(organizationId: UUID) = credits

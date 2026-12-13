@@ -54,6 +54,14 @@ class BedrockTextModel(private val chat: ChatClient, override val modelId: Strin
     }
 }
 
+/** Texto al modelo barato; las solicitudes con imagen (visión) al modelo de visión, que es más caro y va limitado. */
+class RoutingTextModel(private val text: TextModel, private val vision: TextModel) : TextModel {
+    override val modelId: String get() = text.modelId
+    private fun pick(r: TextRequest) = if (r.image != null) vision else text
+    override suspend fun complete(request: TextRequest) = pick(request).complete(request)
+    override fun stream(request: TextRequest) = pick(request).stream(request)
+}
+
 /** Amazon Titan Text Embeddings V2 (1024 dimensiones) vía Spring AI. Cliente bloqueante → hilo de E/S. */
 class BedrockEmbedder(private val model: EmbeddingModel, override val modelId: String, override val dimensions: Int = 1024) : Embedder {
     override suspend fun embed(text: String): FloatArray = withContext(Dispatchers.IO) {
