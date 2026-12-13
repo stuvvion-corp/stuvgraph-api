@@ -92,7 +92,7 @@ class SecurityConfig {
                 } else {
                     val jwt = try { decoder.decode(token).awaitSingleOrNull() } catch (e: Exception) { null }
                         ?: throw BadCredentialsException("invalid token")
-                    val user = PanelUser(jwt.subject!!, UUID.fromString(jwt.getClaimAsString("org_id")), jwt.getClaimAsString("role")!!)
+                    val user = PanelUser(jwt.subject!!, UUID.fromString(jwt.getClaimAsString("org_id")), jwt.getClaimAsString("role")!!, jwt.getClaimAsString("name"), jwt.getClaimAsString("email"))
                     val project = pending.projectHeader?.let { runCatching { UUID.fromString(it) }.getOrNull() ?: throw BadCredentialsException("invalid project") }
                     val ctx = access.fromManagementUser(user.subject, user.organizationId, user.role, project)
                     when {

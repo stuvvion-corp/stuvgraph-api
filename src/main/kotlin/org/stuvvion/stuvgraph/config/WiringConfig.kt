@@ -31,6 +31,8 @@ import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.port.ContentTypeRepository
 import org.stuvvion.stuvgraph.content.application.port.EntryRepository
 import org.stuvvion.stuvgraph.access.adapter.output.management.ManagementLaunchCodeValidator
+import org.stuvvion.stuvgraph.access.adapter.output.management.ManagementProfileDirectory
+import org.stuvvion.stuvgraph.access.application.ProfileDirectory
 import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssuer
 import org.stuvvion.stuvgraph.access.application.StudioSessionService
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementEntitlementSource
@@ -109,6 +111,8 @@ class WiringConfig {
         @Value("\${stuvgraph.management.client-id:stuvvion-stuvgraph}") clientId: String,
         @Value("\${stuvgraph.management.client-secret:}") secret: String,
     ) = ServiceTokenProvider(web, tokenUrl, clientId, secret, clock)
+
+    @Bean fun profileDirectory(web: WebClient, clock: Clock): ProfileDirectory = ManagementProfileDirectory(web, clock)
 
     // ---- Studio: entrada desde Manager (código de un solo uso) y sesión propia del panel
     @Bean fun studioTokenIssuer(

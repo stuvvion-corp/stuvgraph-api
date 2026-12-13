@@ -49,6 +49,6 @@ object Abilities {
 }
 
 /** Persona del panel (JWT de Management): organización y rol, haya o no elegido proyecto. */
-data class PanelUser(val subject: String, val organizationId: UUID, val role: String) {
+data class PanelUser(val subject: String, val organizationId: UUID, val role: String, val name: String? = null, val email: String? = null) {
     val canManage: Boolean get() = role.uppercase() in setOf("OWNER", "ADMIN")
 }
