@@ -18,6 +18,7 @@ data class Resource<A>(val type: String, val id: String, val attributes: A)
 data class ContentTypeAttributes(
     val apiId: String, val name: String, val description: String?, val kind: ContentKind,
     val fields: List<FieldDefinition>, val active: Boolean, val createdAt: Instant, val updatedAt: Instant,
+    val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0,
 )
 
 data class EntryAttributes(
@@ -32,12 +33,17 @@ data class CreateContentTypeRequest(
     @field:Size(max = 500) val description: String? = null,
     val kind: ContentKind = ContentKind.COLLECTION,
     @field:Size(max = 100) val fields: List<FieldDefinition> = emptyList(),
+    val meta: Map<String, Any?> = emptyMap(),
+    val sortOrder: Int = 0,
 )
 
 data class UpdateContentTypeRequest(
     @field:NotBlank @field:Size(max = 120) val name: String,
     @field:Size(max = 500) val description: String? = null,
     @field:Size(max = 100) val fields: List<FieldDefinition> = emptyList(),
+    val meta: Map<String, Any?>? = null,
+    val active: Boolean? = null,
+    val sortOrder: Int? = null,
 )
 
 data class SaveEntryRequest(
@@ -52,7 +58,7 @@ data class PublishRequest(val at: Instant? = null)
 data class StatusRequest(val status: EntryStatus)
 
 object ContentMapper {
-    fun type(t: ContentType) = Resource("content-types", t.apiId, ContentTypeAttributes(t.apiId, t.name, t.description, t.kind, t.fields, t.active, t.createdAt, t.updatedAt))
+    fun type(t: ContentType) = Resource("content-types", t.apiId, ContentTypeAttributes(t.apiId, t.name, t.description, t.kind, t.fields, t.active, t.createdAt, t.updatedAt, t.meta, t.sortOrder))
 
     fun entry(e: Entry, locale: String, defaultLocale: String) = Resource(
         e.contentTypeApiId, e.id.toString(),

@@ -58,6 +58,9 @@ data class ContentType(
     val active: Boolean,
     val createdAt: Instant,
     val updatedAt: Instant,
+    /** Metadatos del editor (p. ej. grupo de campos: dónde se usa, icono, widget de cada campo). No afectan a la validación. */
+    val meta: Map<String, Any?> = emptyMap(),
+    val sortOrder: Int = 0,
 ) {
     fun field(name: String): FieldDefinition? = fields.firstOrNull { it.name == name }
 

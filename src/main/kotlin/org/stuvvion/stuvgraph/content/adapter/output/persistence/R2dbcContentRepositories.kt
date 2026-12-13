@@ -37,7 +37,7 @@ private fun DatabaseClient.GenericExecuteSpec.bindN(name: String, value: Any?, t
     if (value == null) bindNull(name, type) else bind(name, value)
 
 class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRepository {
-    private val select = "SELECT id, project_id, api_id, name, description, kind, fields, is_active, created_at, updated_at FROM content_types"
+    private val select = "SELECT id, project_id, api_id, name, description, kind, fields, is_active, created_at, updated_at, meta, sort_order FROM content_types"
 
     private fun map(r: Row) = ContentType(
         id = r.get("id", UUID::class.java)!!,
@@ -50,6 +50,8 @@ class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRe
         active = r.get("is_active", java.lang.Boolean::class.java)?.booleanValue() ?: true,
         createdAt = r.instant("created_at")!!,
         updatedAt = r.instant("updated_at")!!,
+        meta = JsonCodec.read(r.get("meta", Json::class.java), MAP).orEmpty(),
+        sortOrder = r.get("sort_order", Integer::class.java)?.toInt() ?: 0,
     )
 
     override suspend fun list(projectId: UUID) =
@@ -61,11 +63,24 @@ class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRe
     override suspend fun findById(projectId: UUID, id: UUID) =
         db.sql("$select WHERE project_id = :p AND id = :id").bind("p", projectId).bind("id", id).map { r, _ -> map(r) }.one().awaitSingleOrNull()
 
-    override suspend fun insert(projectId: UUID, apiId: String, name: String, description: String?, kind: ContentKind, fields: List<FieldDefinition>): ContentType =
-        db.sql("INSERT INTO content_types (project_id, api_id, name, description, kind, fields) VALUES (:p, :a, :n, :d, :k, :f) RETURNING *")
+    override suspend fun insert(projectId: UUID, apiId: String, name: String, description: String?, kind: ContentKind, fields: List<FieldDefinition>, meta: Map<String, Any?>, sortOrder: Int): ContentType =
+        db.sql("INSERT INTO content_types (project_id, api_id, name, description, kind, fields, meta, sort_order) VALUES (:p, :a, :n, :d, :k, :f, :m, :o) RETURNING *")
             .bind("p", projectId).bind("a", apiId).bind("n", name).bindN("d", description, String::class.java)
-            .bind("k", kind.name).bind("f", JsonCodec.write(fields))
+            .bind("k", kind.name).bind("f", JsonCodec.write(fields)).bind("m", JsonCodec.write(meta)).bind("o", sortOrder)
             .map { r, _ -> map(r) }.one().awaitSingle()
+
+    override suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int): ContentType =
+        db.sql("UPDATE content_types SET meta = :m, is_active = :a, sort_order = :o, updated_at = now() WHERE project_id = :p AND id = :id RETURNING *")
+            .bind("m", JsonCodec.write(meta)).bind("a", active).bind("o", sortOrder).bind("p", projectId).bind("id", id)
+            .map { r, _ -> map(r) }.one().awaitSingle()
+
+    override suspend fun delete(projectId: UUID, id: UUID): Boolean =
+        db.sql("DELETE FROM content_types WHERE project_id = :p AND id = :id").bind("p", projectId).bind("id", id)
+            .fetch().awaitRowsUpdated() > 0
+
+    override suspend fun countEntries(projectId: UUID, id: UUID): Long =
+        db.sql("SELECT count(*) AS n FROM entries WHERE project_id = :p AND content_type_id = :id AND deleted_at IS NULL")
+            .bind("p", projectId).bind("id", id).map { r, _ -> r.get("n", java.lang.Long::class.java)!!.toLong() }.one().awaitSingle()
 
     override suspend fun updateFields(projectId: UUID, id: UUID, name: String, description: String?, fields: List<FieldDefinition>): ContentType =
         db.sql("UPDATE content_types SET name = :n, description = :d, fields = :f, updated_at = now() WHERE project_id = :p AND id = :id RETURNING *")
