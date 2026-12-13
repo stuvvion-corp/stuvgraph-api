@@ -1,6 +1,6 @@
 -- StuvGraph 2: esquema nuevo (no comparte tablas con el CMS Laravel; la importación es un proceso aparte).
 -- Aislamiento: toda tabla con datos de cliente lleva project_id y toda consulta filtra por él.
-CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector. En producción la crea el superusuario en el init (la extensión no es "trusted"); aquí es un no-op.
+CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector: requiere la imagen pgvector/pgvector:pg17 o la extensión instalada
 
 -- ---------------------------------------------------------------- Proyectos y acceso
 CREATE TABLE projects (
