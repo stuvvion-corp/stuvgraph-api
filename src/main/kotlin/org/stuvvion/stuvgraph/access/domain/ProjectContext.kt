@@ -39,6 +39,7 @@ object Abilities {
     const val ENTRIES_DELETE = "entries:delete"
     const val ENTRIES_PUBLISH = "entries:publish"
     const val AI_USE = "ai:use"
+    const val AI_CREDITS_MANAGE = "ai:credits"
 
     /** Habilidades por rol de Management para usuarios del panel (JWT). */
     fun forRole(role: String): Set<String> = when (role.uppercase()) {

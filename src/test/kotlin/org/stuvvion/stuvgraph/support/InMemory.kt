@@ -124,6 +124,12 @@ class FakeLedger : AiLedger {
     override suspend fun record(projectId: UUID, organizationId: UUID, actor: String, op: AiOperation, model: String, usage: Usage, status: String): UUID { records += Rec(organizationId, op, usage, status); return UUID.randomUUID() }
     override suspend fun unreported(limit: Int) = emptyList<LedgerItem>()
     override suspend fun markReported(id: UUID) = Unit
+    var credits = 0L
+    var mode = "BLOCK"
+    override suspend fun creditBalance(organizationId: UUID) = credits
+    override suspend fun addCredit(organizationId: UUID, tokens: Long, kind: String, note: String?, actor: String) { credits += tokens }
+    override suspend fun overageMode(organizationId: UUID) = mode
+    override suspend fun setOverageMode(organizationId: UUID, mode: String) { this.mode = mode }
 }
 
 class ScriptedModel(var reply: String = "ok", var fail: Boolean = false) : TextModel {

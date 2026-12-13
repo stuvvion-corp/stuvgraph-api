@@ -31,6 +31,12 @@ interface AiLedger {
     suspend fun record(projectId: UUID, organizationId: UUID, actor: String, op: AiOperation, model: String, usage: Usage, status: String): UUID
     suspend fun unreported(limit: Int): List<LedgerItem>
     suspend fun markReported(id: UUID)
+    /** Saldo de créditos prepagados (tokens). */
+    suspend fun creditBalance(organizationId: UUID): Long
+    suspend fun addCredit(organizationId: UUID, tokens: Long, kind: String, note: String?, actor: String)
+    /** BLOCK (por defecto) o BILL_NEXT_INVOICE: seguir y cobrar el exceso en la próxima factura. */
+    suspend fun overageMode(organizationId: UUID): String
+    suspend fun setOverageMode(organizationId: UUID, mode: String)
 }
 
 data class LedgerItem(val id: UUID, val organizationId: UUID, val tokens: Long)
