@@ -29,7 +29,7 @@ class EmbeddingIndexHandler(
         if (!event.type.startsWith("entry.") && event.type != "index.entry") return
         val entryId = UUID.fromString(event.payload["entryId"] as String)
         val project = projects.find(event.projectId) ?: return
-        if (!gate.forOrganization(project.organizationId).hasModule("ai")) return
+        if (!gate.forOrganization(project.organizationId).let { it.hasModule("ai") || it.hasModule("ai_insights") }) return
         val tokens = search.index(event.projectId, entryId)
         if (tokens > 0) ledger.record(event.projectId, project.organizationId, "indexer", AiOperation.EMBED, embeddingModel, Usage(tokens, 0), "SUCCEEDED")
     }
