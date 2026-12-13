@@ -14,7 +14,9 @@ import org.stuvvion.stuvgraph.content.application.port.EntryRepository
 import org.stuvvion.stuvgraph.content.application.port.NewEntry
 import org.stuvvion.stuvgraph.content.application.port.Page
 import org.stuvvion.stuvgraph.content.domain.ContentKind
+import org.stuvvion.stuvgraph.content.domain.BaseStructure
 import org.stuvvion.stuvgraph.content.domain.ContentType
+import org.stuvvion.stuvgraph.content.domain.JsonSize
 import org.stuvvion.stuvgraph.content.domain.Entry
 import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.content.domain.EntryVersion
@@ -26,7 +28,11 @@ import org.stuvvion.stuvgraph.shared.domain.ConflictException
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 
-data class CreateTypeCommand(val apiId: String, val name: String, val description: String? = null, val kind: ContentKind = ContentKind.COLLECTION, val fields: List<FieldDefinition> = emptyList())
+data class CreateTypeCommand(
+    val apiId: String, val name: String, val description: String? = null, val kind: ContentKind = ContentKind.COLLECTION,
+    val fields: List<FieldDefinition> = emptyList(), val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0,
+)
+data class TypeSettingsCommand(val meta: Map<String, Any?>?, val active: Boolean?, val sortOrder: Int?)
 data class SaveEntryCommand(val slug: String?, val locale: String?, val values: Map<String, Any?>, val seo: Map<String, Any?>?, val expectedVersion: Int? = null)
 data class ListEntriesCommand(val status: EntryStatus?, val slug: String?, val search: String?, val sort: String?, val page: Int, val size: Int)
 
@@ -62,14 +68,52 @@ class ContentService(
         if (types.findByApiId(ctx.projectId, cmd.apiId) != null) throw ConflictException("content type ${cmd.apiId} already exists")
         checkDefinitions(ctx.projectId, cmd.fields, selfApiId = cmd.apiId, selfKind = cmd.kind)
         limits.checkCanCreateType(ctx.projectId, ctx.organizationId)
-        return types.insert(ctx.projectId, cmd.apiId, cmd.name, cmd.description, cmd.kind, cmd.fields)
+        checkMeta(cmd.meta)
+        return types.insert(ctx.projectId, cmd.apiId, cmd.name, cmd.description, cmd.kind, cmd.fields, cmd.meta, cmd.sortOrder)
     }
 
-    suspend fun updateType(ctx: ProjectContext, apiId: String, name: String, description: String?, fields: List<FieldDefinition>): ContentType {
+    suspend fun updateType(ctx: ProjectContext, apiId: String, name: String, description: String?, fields: List<FieldDefinition>, settings: TypeSettingsCommand? = null): ContentType {
         ctx.require(Abilities.TYPES_WRITE)
         val type = types.findByApiId(ctx.projectId, apiId) ?: throw NotFoundException("content type $apiId")
         checkDefinitions(ctx.projectId, fields, selfApiId = apiId, selfKind = type.kind)
-        return types.updateFields(ctx.projectId, type.id, name, description, fields)
+        val updated = types.updateFields(ctx.projectId, type.id, name, description, fields)
+        if (settings == null || (settings.meta == null && settings.active == null && settings.sortOrder == null)) return updated
+        settings.meta?.let(::checkMeta)
+        return types.updateSettings(ctx.projectId, type.id, settings.meta ?: type.meta, settings.active ?: type.active, settings.sortOrder ?: type.sortOrder)
+    }
+
+    /**
+     * Borra un tipo. Se niega si tiene entradas o si otro tipo lo usa (componente en una zona dinámica o
+     * referencia): primero hay que quitarlo de esos campos, como hacía el CMS al borrar un grupo de campos en uso.
+     */
+    suspend fun deleteType(ctx: ProjectContext, apiId: String) {
+        ctx.require(Abilities.TYPES_WRITE)
+        val type = types.findByApiId(ctx.projectId, apiId) ?: throw NotFoundException("content type $apiId")
+        if (apiId in BaseStructure.API_IDS) throw ConflictException("$apiId is part of the base structure and cannot be deleted")
+        val n = types.countEntries(ctx.projectId, type.id)
+        if (n > 0) throw ConflictException("content type $apiId has $n entries; delete them first")
+        val users = types.list(ctx.projectId).filter { t ->
+            t.id != type.id && t.fields.any { f -> f.component == apiId || apiId in f.components.orEmpty() || apiId in f.references.orEmpty() }
+        }
+        if (users.isNotEmpty()) throw ConflictException("content type $apiId is used by ${users.joinToString { it.apiId }}")
+        types.delete(ctx.projectId, type.id)
+    }
+
+    /**
+     * Estructura base del panel (posts, páginas, legales y categorías, la misma del CMS anterior). Idempotente:
+     * crea solo lo que falta, así los proyectos nuevos y los existentes quedan iguales.
+     */
+    suspend fun bootstrap(ctx: ProjectContext): List<ContentType> {
+        ctx.require(Abilities.TYPES_WRITE)
+        val existing = types.list(ctx.projectId).map { it.apiId }.toSet()
+        BaseStructure.TYPES.filter { it.apiId !in existing }.forEach { t ->
+            types.insert(ctx.projectId, t.apiId, t.name, t.description, t.kind, t.fields, t.meta, t.sortOrder)
+        }
+        return types.list(ctx.projectId)
+    }
+
+    private fun checkMeta(meta: Map<String, Any?>) {
+        if (JsonSize.of(meta) > 64_000) throw InvalidInputException("meta too large", mapOf("meta" to "max 64 KB"))
     }
 
     private suspend fun checkDefinitions(projectId: UUID, fields: List<FieldDefinition>, selfApiId: String, selfKind: ContentKind) {

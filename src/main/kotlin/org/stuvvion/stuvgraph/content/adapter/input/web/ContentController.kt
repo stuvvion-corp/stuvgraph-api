@@ -20,6 +20,7 @@ import org.stuvvion.stuvgraph.access.adapter.input.web.projectContext
 import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
+import org.stuvvion.stuvgraph.content.application.TypeSettingsCommand
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
 import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
 import org.stuvvion.stuvgraph.content.domain.EntryStatus
@@ -42,11 +43,18 @@ class ContentController(private val content: ContentService, private val project
 
     @PostMapping("/content-types") @ResponseStatus(HttpStatus.CREATED)
     suspend fun createType(auth: Authentication, @Valid @RequestBody body: CreateContentTypeRequest) =
-        Document(ContentMapper.type(content.createType(auth.projectContext(), CreateTypeCommand(body.apiId, body.name, body.description, body.kind, body.fields))))
+        Document(ContentMapper.type(content.createType(auth.projectContext(), CreateTypeCommand(body.apiId, body.name, body.description, body.kind, body.fields, body.meta, body.sortOrder))))
+
+    /** Crea la estructura base (posts, páginas, legales, categorías) si falta. Idempotente. */
+    @PostMapping("/content-types/bootstrap")
+    suspend fun bootstrap(auth: Authentication) = Document(content.bootstrap(auth.projectContext()).map(ContentMapper::type))
+
+    @DeleteMapping("/content-types/{apiId}") @ResponseStatus(HttpStatus.NO_CONTENT)
+    suspend fun deleteType(auth: Authentication, @PathVariable apiId: String) = content.deleteType(auth.projectContext(), apiId)
 
     @PutMapping("/content-types/{apiId}")
     suspend fun updateType(auth: Authentication, @PathVariable apiId: String, @Valid @RequestBody body: UpdateContentTypeRequest) =
-        Document(ContentMapper.type(content.updateType(auth.projectContext(), apiId, body.name, body.description, body.fields)))
+        Document(ContentMapper.type(content.updateType(auth.projectContext(), apiId, body.name, body.description, body.fields, TypeSettingsCommand(body.meta, body.active, body.sortOrder))))
 
     // ---- Entradas
     @GetMapping("/entries/{type}")

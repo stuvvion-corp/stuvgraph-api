@@ -65,7 +65,8 @@ class JdbcLegacySource(private val url: String, private val user: String, privat
         }
 
         val groups = rows("cpts", softDeleted("cpts")).map { r ->
-            LegacyGroup(long(r["id"]), team(r), str(r["title"]), str(r["slug"]), r["description"] as String?, bool(r["is_active"], true), int(r["order"]), bool(r["is_standalone"], false))
+            LegacyGroup(long(r["id"]), team(r), str(r["title"]), str(r["slug"]), r["description"] as String?, bool(r["is_active"], true), int(r["order"]), bool(r["is_standalone"], false),
+                (r["content_type"] as? String)?.takeIf { it in setOf("post", "page", "any") } ?: "any", r["standalone_label"] as String?, r["standalone_icon"] as String?)
         }
         val fields = rows("cpt_definitions").map { r ->
             LegacyField(long(r["id"]), long(r["cpt_id"]), str(r["label"]), str(r["name"]), str(r["type"]), bool(r["required"], false),

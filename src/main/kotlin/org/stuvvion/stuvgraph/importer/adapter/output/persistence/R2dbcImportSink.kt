@@ -40,14 +40,15 @@ class R2dbcImportSink(private val db: DatabaseClient) : ImportSink {
 
     override suspend fun upsertType(projectId: UUID, type: TypeDraft): UUID =
         db.sql(
-            """INSERT INTO content_types (project_id, api_id, name, description, kind, fields, is_active, sort_order, legacy)
-               VALUES (:p, :a, :n, :d, :k, :f, :ac, :o, :lg)
+            """INSERT INTO content_types (project_id, api_id, name, description, kind, fields, is_active, sort_order, legacy, meta)
+               VALUES (:p, :a, :n, :d, :k, :f, :ac, :o, :lg, :m)
                ON CONFLICT (project_id, api_id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, kind = EXCLUDED.kind,
-                 fields = EXCLUDED.fields, is_active = EXCLUDED.is_active, sort_order = EXCLUDED.sort_order, legacy = EXCLUDED.legacy, updated_at = now()
+                 fields = EXCLUDED.fields, is_active = EXCLUDED.is_active, sort_order = EXCLUDED.sort_order, legacy = EXCLUDED.legacy,
+                 meta = EXCLUDED.meta, updated_at = now()
                RETURNING id""",
         ).bind("p", projectId).bind("a", type.apiId).bind("n", type.name).bindN("d", type.description, String::class.java)
             .bind("k", type.kind.name).bind("f", JsonCodec.write(type.fields)).bind("ac", type.active).bind("o", type.order)
-            .bindN("lg", type.legacy?.let(JsonCodec::write), Json::class.java).id()!!
+            .bindN("lg", type.legacy?.let(JsonCodec::write), Json::class.java).bind("m", JsonCodec.write(type.meta)).id()!!
 
     override suspend fun upsertEntry(projectId: UUID, typeId: UUID, entry: EntryDraft): UUID =
         db.sql(

@@ -53,6 +53,17 @@ import org.stuvvion.stuvgraph.outbox.application.OutboxRepository
 import org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
 import org.stuvvion.stuvgraph.shared.adapter.output.crypto.AesGcmSecretCipher
 import org.stuvvion.stuvgraph.shared.domain.SecretCipher
+import org.stuvvion.stuvgraph.studio.adapter.output.http.SafePageFetcher
+import org.stuvvion.stuvgraph.studio.adapter.output.persistence.JacksonStudioCodec
+import org.stuvvion.stuvgraph.studio.adapter.output.persistence.R2dbcBackupRepository
+import org.stuvvion.stuvgraph.studio.adapter.output.persistence.R2dbcInsightRepository
+import org.stuvvion.stuvgraph.studio.adapter.output.persistence.R2dbcSeoCheckRepository
+import org.stuvvion.stuvgraph.studio.adapter.output.persistence.R2dbcSettingsRepository
+import org.stuvvion.stuvgraph.studio.application.BackupService
+import org.stuvvion.stuvgraph.studio.application.InsightService
+import org.stuvvion.stuvgraph.studio.application.SeoService
+import org.stuvvion.stuvgraph.studio.application.SettingsService
+import org.stuvvion.stuvgraph.studio.application.StudioCodec
 import org.stuvvion.stuvgraph.webhooks.adapter.input.scheduler.WebhookScheduler
 import org.stuvvion.stuvgraph.webhooks.adapter.output.http.WebClientWebhookSender
 import org.stuvvion.stuvgraph.webhooks.adapter.output.persistence.R2dbcDeliveryRepository
@@ -170,6 +181,15 @@ class WiringConfig {
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
     ) = WebhookService(webhooks, deliveries, cipher, dispatcher, allowInternalTargets = allowPrivate)
     @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
+
+    // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
+    @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()
+    @Bean fun settingsService(db: DatabaseClient, cipher: SecretCipher, codec: StudioCodec) = SettingsService(R2dbcSettingsRepository(db), cipher, codec)
+    @Bean fun seoService(db: DatabaseClient, @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean) =
+        SeoService(R2dbcSeoCheckRepository(db), SafePageFetcher(allowPrivate))
+    @Bean fun insightService(content: ContentService, db: DatabaseClient, clock: Clock) = InsightService(content, R2dbcInsightRepository(db), clock)
+    @Bean fun backupService(content: ContentService, db: DatabaseClient, settings: SettingsService, codec: StudioCodec, clock: Clock) =
+        BackupService(content, R2dbcBackupRepository(db), settings, codec, clock)
 
     // ---- Medios (S3 privado; rol IAM de la instancia). Sin bucket configurado, las rutas de medios responden 503.
     @Bean fun mediaStorage(
