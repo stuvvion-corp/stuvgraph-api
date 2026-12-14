@@ -131,7 +131,7 @@ class SecurityConfig {
     @Bean @Order(2)
     fun defaultChain(http: ServerHttpSecurity): SecurityWebFilterChain =
         http.csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
-            .authorizeExchange { it.pathMatchers("/actuator/health", "/actuator/health/**").permitAll().anyExchange().denyAll() }.build()
+            .authorizeExchange { it.pathMatchers("/actuator/health", "/actuator/health/**").permitAll().pathMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**", "/webjars/**").permitAll().anyExchange().denyAll() }.build()
 
     /**
      * JWT del panel: el de cliente de Management (RS256, JWKS, issuer de Management) o la sesión de Studio emitida
