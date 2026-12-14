@@ -108,3 +108,9 @@ servicio `stuvvion-stuvgraph` con scope `tenant:sso:validate`) y emite una sesi�
 `stuvgraph-studio`, mismos claims que el de cliente de Management (`sub`, `org_id`, `role`), 8 h (`stuvgraph.studio.session-ttl`),
 sin refresh. La clave se deriva de `STUVGRAPH_ENCRYPTION_KEY`; sin ella responde `503`. Esa sesión se usa como cualquier
 JWT de panel (`Authorization: Bearer` + `X-Project-Id`). CORS admite `X-Correlation-Id`.
+
+## Documentación pública
+
+- REST: OpenAPI y Swagger UI se publican solo si `API_DOCS_ENABLED=true` (producción: `true` en `graph-api`, ver compose de infra).
+- GraphQL: la introspección se controla con `GRAPHQL_INTROSPECTION`. Producción la mantiene en `false`; no habilitarla sin revisar el riesgo de exposición del esquema.
+- El portal de desarrolladores (`stuvvion.com/{lang}/docs/rest|graphql`) enlaza a estas fuentes; la clave de API no se documenta en público.
