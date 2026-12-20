@@ -50,6 +50,7 @@ class AiService(
     private val limits: AiLimits = AiLimits(),
 ) {
     private val json = org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
+    private val log = org.slf4j.LoggerFactory.getLogger(AiService::class.java)
 
     suspend fun generate(ctx: ProjectContext, brief: String, locale: String, tone: String?, maxWords: Int = 600): AiDraft<String> {
         val words = maxWords.coerceIn(50, 2_000)
@@ -132,13 +133,23 @@ class AiService(
 
     /** Propone un tipo de contenido (no lo crea). Se valida con el mismo motor que la creación manual. */
     suspend fun proposeContentType(ctx: ProjectContext, description: String): AiDraft<CreateTypeCommand> {
-        val (r, id) = run(ctx, AiOperation.CONTENT_MODEL, TextRequest(Prompts.CONTENT_MODEL, Prompts.wrap(input(description)), limits.maxOutputTokens, 0.3))
-        val proposal = runCatching { json.read(extractJson(r.text), object : TypeReference<CreateTypeCommand>() {}) }
-            .getOrElse { throw UpstreamUnavailableException("model returned an invalid content model; try again") }
-        val fields = proposal.fields.filter { it.type !in setOf(FieldType.REFERENCE, FieldType.COMPONENT, FieldType.DYNAMIC_ZONE) }
-        val errors = SchemaValidator.validateDefinitions(fields, emptySet(), emptySet())
-        if (errors.isNotEmpty()) throw UpstreamUnavailableException("model returned an invalid content model; try again")
-        return AiDraft(proposal.copy(kind = ContentKind.COLLECTION, fields = fields), r.usage, r.model, id)
+        // Los modelos pequeños devuelven a veces un JSON inválido: se reintenta una vez antes de pedirle al usuario que repita.
+        var lastError: String? = null
+        repeat(2) { attempt ->
+            val (r, id) = run(ctx, AiOperation.CONTENT_MODEL, TextRequest(Prompts.CONTENT_MODEL, Prompts.wrap(input(description)), limits.maxOutputTokens, 0.3))
+            val parsed = runCatching { json.read(extractJson(r.text), object : TypeReference<CreateTypeCommand>() {}) }
+            val proposal = parsed.getOrNull()
+            if (proposal == null) {
+                lastError = "unparseable: ${parsed.exceptionOrNull()?.javaClass?.simpleName}"
+            } else {
+                val fields = proposal.fields.filter { it.type !in setOf(FieldType.REFERENCE, FieldType.COMPONENT, FieldType.DYNAMIC_ZONE) }
+                val errors = SchemaValidator.validateDefinitions(fields, emptySet(), emptySet())
+                if (errors.isEmpty()) return AiDraft(proposal.copy(kind = ContentKind.COLLECTION, fields = fields), r.usage, r.model, id)
+                lastError = "invalid definitions (${errors.size})"
+            }
+            log.warn("AI content model rejected attempt={} model={} reason={}", attempt + 1, r.model, lastError)
+        }
+        throw UpstreamUnavailableException("model returned an invalid content model; try again")
     }
 
     // ------------------------------------------------------------------ comunes
@@ -198,6 +209,8 @@ class AiService(
         val result = try {
             model.complete(request)
         } catch (e: Exception) {
+            // La causa real (permiso IAM, modelo sin acceso, throttling, timeout) solo debe quedar en el log del servidor.
+            log.warn("AI call failed op={} model={} cause={}: {}", op, model.modelId, e.javaClass.simpleName, e.message?.take(300))
             ledger.record(ctx.projectId, ctx.organizationId, ctx.actor, op, model.modelId, Usage.ZERO, "FAILED")
             throw UpstreamUnavailableException("AI provider unavailable; try again")
         }
