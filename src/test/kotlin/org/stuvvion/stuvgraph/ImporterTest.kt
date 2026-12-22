@@ -14,6 +14,7 @@ import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.content.domain.FieldType
 import org.stuvvion.stuvgraph.content.domain.SchemaValidator
 import org.stuvvion.stuvgraph.importer.application.ExistingAsset
+import org.stuvvion.stuvgraph.importer.application.ExistingRows
 import org.stuvvion.stuvgraph.importer.application.ImportOptions
 import org.stuvvion.stuvgraph.importer.application.ImportSink
 import org.stuvvion.stuvgraph.importer.application.ImportedAsset
@@ -32,6 +33,7 @@ import org.stuvvion.stuvgraph.importer.domain.LegacyMapping
 import org.stuvvion.stuvgraph.importer.domain.LegacyMedia
 import org.stuvvion.stuvgraph.importer.domain.LegacyPlanner
 import org.stuvvion.stuvgraph.importer.domain.LegacySection
+import org.stuvvion.stuvgraph.importer.domain.LegacySetting
 import org.stuvvion.stuvgraph.importer.domain.LegacySnapshot
 import org.stuvvion.stuvgraph.importer.domain.LegacyTeam
 import org.stuvvion.stuvgraph.importer.domain.LegacyValue
@@ -57,7 +59,7 @@ fun legacySample(): LegacySnapshot {
         LegacyField(104, 10, "Enlace", "url", "text", false, false, 2, 102, null),
         LegacyField(105, 10, "Imagen", "image", "image", false, false, 4, null, null),
         LegacyField(110, 11, "Precio", "price", "number", false, false, 1, null, null),
-        LegacyField(111, 11, "Etiquetas", "tags", "checkbox", false, false, 2, null, null),
+        LegacyField(111, 11, "Etiquetas", "tags", "checkbox", true, false, 2, null, "Elige varias", listOf(mapOf("label" to "A", "value" to "a")), mapOf("max" to 3L), "a"),
     )
     val sections = listOf(
         LegacySection(1000, 10, "posts:1", 0, null),
@@ -99,6 +101,11 @@ fun legacySample(): LegacySnapshot {
         media = listOf(
             LegacyMedia(7, 1, "a.png", "Logo", "image/png", 4, "public", "/marca", "Logo de Acme", null),
             LegacyMedia(8, 1, "virus.exe", null, "application/x-msdownload", 4, "public", "/", null, null),
+        ),
+        settings = listOf(
+            LegacySetting(1, "site", "name", "Acme"), LegacySetting(1, "seo", "meta_title", "Inicio"), LegacySetting(1, "seo", "og_image", null),
+            LegacySetting(1, "email", "credentials", mapOf("password" to "s3cr3t")), LegacySetting(1, "email", "smtp", mapOf("host" to "mail", "password" to "s3cr3t")),
+            LegacySetting(1, "shop", "currency", "USD"), LegacySetting(2, "site", "name", "Otro"),
         ),
     )
 }
@@ -203,10 +210,30 @@ class ImporterTest {
         assertEquals(sink.entries.getValue("categories:70"), sink.refs.getValue("categories:71" to "parent"))
         assertEquals(listOf("es", "en"), sink.projects.values.single().locales)
 
+        // Ajustes: sin secretos, sin grupos ajenos y sin mezclar equipos.
+        assertEquals(mapOf("general" to mapOf("name" to "Acme"), "seo" to mapOf("meta_title" to "Inicio"), "email" to mapOf("smtp" to mapOf("host" to "mail"))), sink.settings.toMap())
+        assertTrue(acme.warnings.any { "email.credentials" in it && "shop.currency" in it }); assertTrue(acme.warnings.none { "s3cr3t" in it })
+
         val second = importer.run()
         assertEquals(1, sink.projects.size); assertEquals(acme.imported, second.teams.first { it.teamId == 1L }.imported)
         assertEquals(1, uploaded.size, "el archivo ya importado no se vuelve a subir")
         assertEquals(sink.entries.size, legacySample().documents.count { it.teamId == 1L } + 1 + 1 + 2)
+
+        // Solo lo que falta: no reescribe lo que ya existe (pudo editarse en el panel nuevo) y crea lo que no está.
+        sink.written.clear(); sink.entries.remove("posts:1"); sink.settings["general"] = mapOf("name" to "Editado")
+        val catchUp = importer.run(ImportOptions(onlyMissing = true)).teams.first { it.teamId == 1L }
+        assertEquals(listOf("posts:1"), sink.written.toList()); assertEquals(sink.types.keys, sink.filled.toSet())
+        assertEquals("Editado", sink.settings.getValue("general")["name"])
+        assertEquals(acme.imported, catchUp.imported)
+    }
+
+    @Test
+    fun `field groups keep everything the editor of the PHP CMS defined`() {
+        val snap = legacySample()
+        val products = LegacyPlanner(snap, NOW).plan(snap.teams[0]).types.first { it.apiId == "productsSection" }
+        val tags = (products.meta["fields"] as Map<*, *>)["tags"]
+        assertEquals(mapOf("ui" to "checkbox", "options" to listOf(mapOf("label" to "A", "value" to "a")), "settings" to mapOf("max" to 3L), "default" to "a", "translatable" to false, "required" to true), tags)
+        assertEquals("Elige varias", products.fields.first { it.name == "tags" }.description)
     }
 }
 
@@ -215,9 +242,13 @@ class FakeSink : ImportSink {
     val types = mutableMapOf<String, UUID>(); val entries = mutableMapOf<String, UUID>()
     val refs = mutableMapOf<Pair<String, String>, UUID>(); val keys = mutableMapOf<String, List<String>>()
     val hooks = mutableMapOf<Long, Triple<Set<String>, Boolean, String>>(); val assets = mutableMapOf<Long, ImportedAsset>()
+    val settings = mutableMapOf<String, Map<String, Any?>>(); val filled = mutableListOf<String>(); val written = mutableListOf<String>()
+    override suspend fun existing(team: LegacyTeam) = projectIds[team.id]?.let { ExistingRows(it, types.toMap(), entries.toMap(), keys.keys.toSet(), hooks.keys.toSet()) }
+    override suspend fun fillTypeMeta(projectId: UUID, type: TypeDraft) { filled += type.apiId }
+    override suspend fun fillSettings(projectId: UUID, section: String, values: Map<String, Any?>) { settings[section] = values + settings[section].orEmpty() }
     override suspend fun upsertProject(team: LegacyTeam, organizationId: UUID): UUID { projects[team.id] = team; return projectIds.getOrPut(team.id) { UUID.randomUUID() } }
     override suspend fun upsertType(projectId: UUID, type: TypeDraft) = types.getOrPut(type.apiId) { UUID.randomUUID() }
-    override suspend fun upsertEntry(projectId: UUID, typeId: UUID, entry: EntryDraft) = entries.getOrPut(entry.legacyRef) { UUID.randomUUID() }
+    override suspend fun upsertEntry(projectId: UUID, typeId: UUID, entry: EntryDraft): UUID { written += entry.legacyRef; return entries.getOrPut(entry.legacyRef) { UUID.randomUUID() } }
     override suspend fun setReference(projectId: UUID, entryId: UUID, locale: String, field: String, targetId: UUID) {
         refs[entries.entries.first { it.value == entryId }.key to field] = targetId
     }

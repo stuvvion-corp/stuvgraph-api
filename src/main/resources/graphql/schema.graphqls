@@ -1,46 +1,175 @@
 # StuvGraph 2 — GraphQL. Misma lógica, autorización y visibilidad que REST (/api/v1).
 # Sin introspección en producción; límites: profundidad 12, complejidad 200, páginas de máx. 100.
+# Fechas en ISO-8601. Las descripciones se publican en el portal de desarrolladores.
 
+"Valor JSON arbitrario."
 scalar JSON
 
 type Query {
+    "Idioma por defecto e idiomas activos del proyecto."
     contentLocales: ContentLocales!
+
+    "Tipos de contenido del proyecto: colecciones, únicos y grupos de campos (componentes)."
     contentTypes: [ContentType!]!
+    "Un tipo de contenido por su apiId, o null si no existe."
     contentType(apiId: String!): ContentType
+
+    "Entradas de cualquier tipo, paginadas. Sin `drafts:read` solo se ven las publicadas."
     entries(type: String!, status: EntryStatus, slug: String, search: String, sort: String, page: Int = 1, size: Int = 25, locale: String): EntryPage!
+    "Una entrada por id o slug."
     entry(type: String!, idOrSlug: String!, locale: String): Entry
+    "Historial de versiones de una entrada, de la más reciente a la más antigua."
     entryVersions(id: ID!): [EntryVersion!]!
+
+    "Publicaciones del blog (tipo `post`)."
+    posts(status: EntryStatus, slug: String, search: String, sort: String, page: Int = 1, size: Int = 25, locale: String): EntryPage!
+    "Una publicación por id o slug."
+    post(id: ID, slug: String, locale: String): Entry
+    "Páginas del sitio (tipo `page`)."
+    pages(status: EntryStatus, slug: String, search: String, sort: String, page: Int = 1, size: Int = 25, locale: String): EntryPage!
+    "Una página por id o slug."
+    page(id: ID, slug: String, locale: String): Entry
+    "Documentos legales (tipo `legal`)."
+    legals(page: Int = 1, size: Int = 25, locale: String): EntryPage!
+    "Un documento legal por id o slug."
+    legal(id: ID, slug: String, locale: String): Entry
+    "Categorías editoriales ordenadas por posición (máx. 1000)."
+    categories(locale: String): [Category!]!
+    "Una categoría por id o slug."
+    category(id: ID, slug: String, locale: String): Category
+
     "Búsqueda semántica (Titan Embeddings + pgvector) sobre contenido publicado."
     semanticSearch(query: String!, type: String, locale: String, limit: Int = 10): [ScoredEntry!]!
+
+    "Biblioteca de medios. Requiere `media:read`."
+    media(folder: String, search: String, page: Int = 1, size: Int = 25): MediaPage!
+    "Un archivo por id."
+    mediaItem(id: ID!): Media
+    "Carpetas en uso en la biblioteca."
+    mediaFolders: [String!]!
+
+    "Ajustes del proyecto por sección, o los de una sección. Los secretos solo aparecen como `<clave>_configured`."
+    settings(section: String): JSON!
+
+    "Persona que ha iniciado sesión. Solo con sesión del panel, no con clave `cms_*`."
+    session: Session!
+    "Proyectos de la organización. Solo con sesión del panel."
+    projects: [Project!]!
+    "Claves API del proyecto, sin el token. Solo propietarios y administradores con sesión del panel."
+    apiKeys: [ApiKey!]!
+
+    "Webhooks del proyecto. Requiere `webhooks:manage`."
+    webhooks: [Webhook!]!
+    "Un webhook por id."
+    webhook(id: ID!): Webhook
+    "Eventos a los que se puede suscribir un webhook. También se aceptan `*`, `entry.*` y `media.*`."
+    webhookEvents: [String!]!
+    "Últimas entregas de un webhook (máx. 200)."
+    webhookDeliveries(id: ID!, limit: Int = 50): [WebhookDelivery!]!
+
+    "Copias de seguridad del contenido. Solo propietarios y administradores; la descarga es por REST."
+    backups: [Backup!]!
+    "Recomendaciones calculadas sobre el contenido."
+    insights: [Insight!]!
+    "Últimas auditorías SEO del proyecto."
+    seoChecks: [SeoCheck!]!
+    "Una auditoría SEO por id."
+    seoCheck(id: ID!): SeoCheck
+    "Consumo y saldo de IA de la organización en el mes. Requiere `ai:use`."
+    aiCredits: AiCredits!
 }
 
 type Mutation {
+    "Crea un tipo de contenido o un grupo de campos."
     createContentType(input: ContentTypeInput!): ContentType!
+    "Cambia el nombre, la descripción y los campos de un tipo."
     updateContentType(apiId: String!, name: String!, description: String, fields: JSON!): ContentType!
+    "Borra un tipo sin entradas y que ningún otro tipo use."
+    deleteContentType(apiId: String!): Boolean!
+    "Crea los tipos base (posts, páginas, legales y categorías) que falten."
+    bootstrapContentTypes: [ContentType!]!
 
+    "Crea una entrada en borrador."
     createEntry(type: String!, values: JSON!, slug: String, seo: JSON, locale: String): Entry!
+    "Guarda los valores de un idioma. `version` evita sobrescribir cambios de otra persona."
     updateEntry(type: String!, id: ID!, values: JSON!, slug: String, seo: JSON, locale: String, version: Int): Entry!
+    "Publica ahora, o programa la publicación si `at` es una fecha futura."
     publishEntry(id: ID!, at: String): Entry!
+    "Cambia el estado editorial."
     setEntryStatus(id: ID!, status: EntryStatus!): Entry!
+    "Restaura una versión anterior como versión nueva."
     restoreEntryVersion(id: ID!, version: Int!): Entry!
+    "Borra una entrada."
     deleteEntry(id: ID!): Boolean!
 
-    "IA (Amazon Bedrock). Devuelven borradores: nada se guarda sin una mutación explícita."
+    "Paso 1 de la subida: reserva el archivo y devuelve la URL a la que enviarlo con PUT."
+    startMediaUpload(input: MediaUploadInput!): MediaUpload!
+    "Paso 2 de la subida: comprueba el archivo y lo deja disponible."
+    completeMediaUpload(id: ID!): Media!
+    "Cambia la carpeta, el título o el texto alternativo por idioma (`{\"es\": \"…\"}`)."
+    updateMedia(id: ID!, folder: String, title: String, alt: JSON): Media!
+    "Borra un archivo de la biblioteca."
+    deleteMedia(id: ID!): Boolean!
+
+    "Guarda valores en una sección de ajustes. Solo propietarios y administradores."
+    updateSettings(section: String!, values: JSON!): JSON!
+
+    "Crea un proyecto en la organización."
+    createProject(input: CreateProjectInput!): Project!
+    "Cambia el nombre y los idiomas de un proyecto."
+    updateProject(id: ID!, input: UpdateProjectInput!): Project!
+    "Revoca una clave API. Crearlas es solo por REST."
+    revokeApiKey(id: ID!): Boolean!
+
+    "Crea un webhook. El secreto se devuelve solo en esta respuesta."
+    createWebhook(input: CreateWebhookInput!): WebhookSecret!
+    "Cambia un webhook; los campos omitidos se conservan."
+    updateWebhook(id: ID!, input: UpdateWebhookInput!): Webhook!
+    "Genera un secreto nuevo y lo devuelve una sola vez."
+    rotateWebhookSecret(id: ID!): WebhookSecret!
+    "Envía ahora un evento de prueba y devuelve el resultado."
+    testWebhook(id: ID!): WebhookDelivery!
+    "Borra un webhook."
+    deleteWebhook(id: ID!): Boolean!
+
+    "Crea una copia de seguridad del contenido."
+    runBackup: Backup!
+    "Borra una copia de seguridad."
+    deleteBackup(id: ID!): Boolean!
+    "Vuelve a calcular las recomendaciones."
+    detectInsights: [Insight!]!
+
+    "Genera un texto con IA. Como el resto de operaciones de IA, devuelve un borrador: nada se guarda sin otra mutación."
     aiGenerate(brief: String!, locale: String, tone: String, maxWords: Int = 600): AiText!
+    "Genera los valores de una entrada con IA."
     aiGenerateEntry(type: String!, brief: String!, locale: String, tone: String): AiValues!
+    "Reescribe un texto con el estilo indicado."
     aiRewrite(text: String!, style: RewriteStyle!, locale: String): AiText!
+    "Traduce valores de un idioma a otro."
     aiTranslate(values: JSON!, from: String!, to: String!): AiValues!
+    "Propone título, descripción, slug y palabras clave."
     aiSeo(title: String!, body: String!, locale: String): AiSeo!
+    "Propone un tipo de contenido a partir de una descripción."
     aiProposeContentType(description: String!): AiValues!
 }
 
+"Idiomas de contenido del proyecto."
 type ContentLocales { default: String!, active: [String!]! }
 
+"COLLECTION: varias entradas. SINGLE: una sola entrada. COMPONENT: grupo de campos reutilizable."
 enum ContentKind { COLLECTION, SINGLE, COMPONENT }
+"Estado editorial de una entrada."
 enum EntryStatus { DRAFT, IN_REVIEW, SCHEDULED, PUBLISHED, ARCHIVED }
+"Tipo de dato de un campo."
+enum FieldType {
+    TEXT, RICH_TEXT, MARKDOWN, SLUG, EMAIL, URL, COLOR, INTEGER, NUMBER, BOOLEAN, DATE, DATETIME,
+    ENUM, JSON, MEDIA, LOCATION, REFERENCE, COMPONENT, DYNAMIC_ZONE
+}
+"Estilo de reescritura con IA."
 enum RewriteStyle { SHORTEN, EXPAND, FORMAL, FRIENDLY, PERSUASIVE, FIX_GRAMMAR, SIMPLIFY }
 
 input ContentTypeInput {
+    "Identificador en la API, en camelCase. No se puede cambiar."
     apiId: String!
     name: String!
     description: String
@@ -49,26 +178,81 @@ input ContentTypeInput {
     fields: JSON!
 }
 
+"Tipo de contenido o grupo de campos."
 type ContentType {
     id: ID!
     apiId: String!
+    "Slug del grupo de campos; en los demás tipos, el apiId."
+    slug: String!
     name: String!
     description: String
     kind: ContentKind!
+    "Definición de los campos tal como se envía al crear o editar el tipo."
     fields: JSON!
+    "Los mismos campos, tipados."
+    fieldDefinitions: [Field!]!
+    "Metadatos del editor (icono, módulo, widget de cada campo)."
+    meta: JSON!
     active: Boolean!
+    sortOrder: Int!
     createdAt: String!
     updatedAt: String!
 }
 
+"Campo de un tipo de contenido."
+type Field {
+    name: String!
+    label: String!
+    type: FieldType!
+    "Control del editor: text, wysiwyg, select, image, repeater…"
+    widget: String
+    required: Boolean!
+    localized: Boolean!
+    unique: Boolean!
+    "Admite varias referencias o archivos."
+    many: Boolean!
+    "Componente repetible (repetidor)."
+    repeatable: Boolean!
+    "Ayuda para quien edita."
+    instructions: String
+    "Opciones de listas y casillas."
+    options: JSON
+    settings: JSON
+    defaultValue: JSON
+    validation: FieldValidation
+    "Tipos a los que puede apuntar una referencia."
+    references: [String!]
+    "Grupo de campos de un campo COMPONENT."
+    component: String
+    "Grupos de campos admitidos en una zona dinámica."
+    components: [String!]
+    "Campos del componente (filas de un repetidor)."
+    subFields: [Field!]!
+}
+
+type FieldValidation { minLength: Int, maxLength: Int, min: Float, max: Float, pattern: String, options: [String!] }
+
+"Entrada de contenido en un idioma, con caída al idioma por defecto campo a campo."
 type Entry {
     id: ID!
+    "apiId de su tipo de contenido."
     contentType: String!
+    type: ContentType!
     slug: String
+    "Título (campo `title`, o `name` si no tiene)."
+    title: String
     status: EntryStatus!
     locale: String!
+    "Idiomas en los que hay contenido guardado."
+    availableLocales: [String!]!
+    "Todos los campos de la entrada."
     values: JSON!
+    "Bloques de una zona dinámica, tipados y en orden."
+    sections(field: String = "sections"): [Section!]!
+    "Metadatos SEO tal como se guardaron."
     seo: JSON
+    "Metadatos SEO tipados."
+    seoMeta: Seo
     version: Int!
     publishAt: String
     publishedAt: String
@@ -80,9 +264,87 @@ type Entry {
     related(limit: Int = 5): [Entry!]!
 }
 
+"Metadatos SEO de una entrada."
+type Seo { title: String, description: String, canonical: String, ogImage: String, noindex: Boolean! }
+
+"Bloque de contenido."
+type Section {
+    order: Int!
+    "apiId del grupo de campos."
+    component: String!
+    group: ContentType
+    data: JSON!
+    "Archivos usados en el bloque, con su URL pública."
+    media: [SectionMedia!]!
+}
+
+"Archivo usado en un bloque. En repetidores, `field` es `campo.subcampo` y `row` la fila."
+type SectionMedia { field: String!, row: Int, id: ID, url: String!, mimeType: String, alt: String, width: Int, height: Int }
+
+"Categoría editorial."
+type Category {
+    id: ID!
+    name: String!
+    slug: String
+    description: String
+    position: Int!
+    enabled: Boolean!
+    metadata: JSON
+    parent: Category
+    children: [Category!]!
+    createdAt: String!
+    updatedAt: String!
+}
+
 type EntryPage { items: [Entry!]!, total: Int!, page: Int!, size: Int! }
 type ScoredEntry { entry: Entry!, score: Float! }
 type EntryVersion { version: Int!, status: EntryStatus!, data: JSON!, seo: JSON, author: String, createdAt: String! }
+
+enum MediaStatus { PENDING, READY }
+
+"Archivo de la biblioteca de medios."
+type Media {
+    id: ID!
+    fileName: String!
+    mimeType: String!
+    "Tamaño en bytes."
+    size: Int!
+    folder: String!
+    title: String
+    "Texto alternativo por idioma."
+    alt: JSON!
+    "URL pública estable."
+    url: String!
+    status: MediaStatus!
+    createdAt: String!
+    updatedAt: String!
+}
+type MediaPage { items: [Media!]!, total: Int!, page: Int!, size: Int! }
+
+"Datos para enviar el archivo directamente al almacenamiento."
+type MediaUpload { media: Media!, method: String!, url: String!, headers: JSON!, expiresAt: String! }
+input MediaUploadInput { fileName: String!, mimeType: String!, size: Int!, folder: String, title: String }
+
+type Session { subject: ID!, name: String, email: String, organizationId: ID!, role: String!, canManage: Boolean!, projectId: ID, abilities: [String!]! }
+
+type Project { id: ID!, name: String!, slug: String!, defaultLocale: String!, locales: [String!]!, createdAt: String! }
+input CreateProjectInput { name: String!, slug: String, defaultLocale: String! = "es", locales: [String!]! = [] }
+input UpdateProjectInput { name: String!, defaultLocale: String!, locales: [String!]! = [] }
+
+type ApiKey { id: ID!, name: String!, environment: String!, prefix: String!, abilities: [String!]!, expiresAt: String, lastUsedAt: String, revokedAt: String, createdAt: String! }
+
+type Webhook { id: ID!, name: String!, url: String!, events: [String!]!, environment: String!, active: Boolean!, createdAt: String!, updatedAt: String! }
+type WebhookSecret { webhook: Webhook!, secret: String! }
+type WebhookDelivery { id: ID!, eventType: String!, attempts: Int!, delivered: Boolean!, responseCode: Int, lastError: String, nextAttemptAt: String, createdAt: String! }
+input CreateWebhookInput { name: String!, url: String!, events: [String!]!, "live o test." environment: String! = "live" }
+input UpdateWebhookInput { name: String, url: String, events: [String!], active: Boolean }
+
+type Backup { id: ID!, fileName: String!, sizeBytes: Int!, entries: Int!, types: Int!, createdBy: String, createdAt: String! }
+type Insight { id: ID!, kind: String!, severity: String!, title: String!, description: String!, entryId: ID, contentType: String, data: JSON!, createdAt: String! }
+type SeoCheck { id: ID!, url: String!, status: String!, score: Int, result: JSON!, error: String, createdBy: String, createdAt: String! }
+
+"Tokens de IA de la organización. `planCap` null = sin límite."
+type AiCredits { planCap: Float, usedThisMonth: Float!, creditBalance: Float!, overageMode: String! }
 
 type AiText { text: String!, generationId: ID!, model: String!, inputTokens: Int!, outputTokens: Int! }
 type AiValues { values: JSON!, generationId: ID!, model: String!, inputTokens: Int!, outputTokens: Int! }

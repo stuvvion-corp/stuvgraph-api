@@ -35,6 +35,8 @@ interface AssetRepository {
     suspend fun find(projectId: UUID, id: UUID): Asset?
     /** Solo para la entrega pública (sin contexto de proyecto): devuelve únicamente archivos listos. */
     suspend fun findReady(id: UUID): Asset?
+    /** Archivo importado del CMS Laravel por su id numérico (`/storage/{id}/…`). Null si no existe o si varios proyectos lo comparten. */
+    suspend fun findReadyByLegacyId(legacyId: Long): Asset?
     suspend fun markReady(projectId: UUID, id: UUID, size: Long): Asset?
     suspend fun update(projectId: UUID, id: UUID, folder: String, title: String?, alt: Map<String, String>): Asset?
     suspend fun delete(projectId: UUID, id: UUID): Boolean
@@ -124,9 +126,18 @@ class MediaService(
     /** URL temporal de descarga (1 h). Pública: el id es un UUID aleatorio y solo se sirven archivos listos. */
     suspend fun publicDownload(id: UUID): URI {
         requireStorage()
-        val a = assets.findReady(id) ?: throw NotFoundException("media")
-        return storage.presignDownload(a.storageKey, a.fileName, a.mimeType, MediaPolicy.inline(a.mimeType), downloadTtl)
+        return download(assets.findReady(id) ?: throw NotFoundException("media"))
     }
+
+    /** Las URLs `/storage/{id}/{archivo}` del CMS Laravel (también las incrustadas en textos) siguen sirviendo el archivo importado. */
+    suspend fun publicLegacyDownload(legacyId: Long, path: String): URI {
+        requireStorage()
+        // Los ids son correlativos: sin el nombre correcto se responde 404, igual que el servidor de archivos del PHP.
+        return download(assets.findReadyByLegacyId(legacyId)?.takeIf { MediaPolicy.matchesLegacyPath(it.fileName, path) } ?: throw NotFoundException("media"))
+    }
+
+    private fun download(a: Asset): URI =
+        storage.presignDownload(a.storageKey, a.fileName, a.mimeType, MediaPolicy.inline(a.mimeType), downloadTtl)
 
     /** Limpia reservas sin confirmar (más de 1 día). */
     suspend fun purgeStalePending(): Int {

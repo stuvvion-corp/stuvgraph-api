@@ -5,6 +5,7 @@ import graphql.GraphqlErrorBuilder
 import graphql.analysis.MaxQueryComplexityInstrumentation
 import graphql.analysis.MaxQueryDepthInstrumentation
 import graphql.schema.DataFetchingEnvironment
+import jakarta.validation.ConstraintViolationException
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.graphql.execution.DataFetcherExceptionResolverAdapter
@@ -38,10 +39,15 @@ class GraphqlConfig {
                 is EntitlementException -> ErrorType.FORBIDDEN to "plan_required"
                 is QuotaExceededException -> ErrorType.FORBIDDEN to "quota_exceeded"
                 is UpstreamUnavailableException -> ErrorType.INTERNAL_ERROR to "upstream_unavailable"
+                is ConstraintViolationException -> ErrorType.BAD_REQUEST to "validation_failed"
                 else -> return null
             }
             val ext = mutableMapOf<String, Any>("code" to code)
             if (ex is InvalidInputException && ex.errors.isNotEmpty()) ext["errors"] = ex.errors
+            if (ex is ConstraintViolationException) {
+                ext["errors"] = ex.constraintViolations.associate { it.propertyPath.toString().substringAfter("input.") to it.message }
+                return GraphqlErrorBuilder.newError(env).errorType(type).message("validation failed").extensions(ext).build()
+            }
             return GraphqlErrorBuilder.newError(env).errorType(type).message(ex.message ?: code).extensions(ext).build()
         }
     }

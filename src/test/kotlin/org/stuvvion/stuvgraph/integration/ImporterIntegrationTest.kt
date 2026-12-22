@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
+import org.springframework.http.MediaType
 import org.springframework.r2dbc.core.DatabaseClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
@@ -24,6 +25,7 @@ import org.stuvvion.stuvgraph.config.ImporterConfig
 import org.stuvvion.stuvgraph.importer.adapter.output.files.LocalLegacyFiles
 import org.stuvvion.stuvgraph.importer.adapter.output.legacy.JdbcLegacySource
 import org.stuvvion.stuvgraph.importer.adapter.output.persistence.R2dbcImportSink
+import org.stuvvion.stuvgraph.importer.application.ImportOptions
 import org.stuvvion.stuvgraph.importer.application.LegacyImporter
 import org.stuvvion.stuvgraph.media.application.MediaStorage
 import org.stuvvion.stuvgraph.shared.domain.SecretCipher
@@ -118,6 +120,7 @@ class ImporterIntegrationTest {
                   (103, 10, 'Texto', 'label', 'text', false, true, 1, 102), (104, 10, 'Enlace', 'url', 'text', false, false, 2, 102),
                   (105, 10, 'Imagen', 'image', 'image', false, false, 3, NULL), (106, 10, 'Opciones', 'opts', 'checkbox', false, false, 4, NULL),
                   (110, 11, 'Precio', 'price', 'number', false, false, 1, NULL);
+                UPDATE cpt_definitions SET options = '[{"label":"Uno","value":"uno"}]', instructions = 'Elige' WHERE id = 106;
                 INSERT INTO posts (id, team_id, title, content, slug, status, published_at, seo) VALUES
                   (1, 1, '{"es":"Primer post","en":"First post"}', '{"es":"<p>Hola</p>","en":"<p>Hello</p>"}', 'primer-post', 'published', '2026-01-01 10:00:00', '{"title":"SEO"}'),
                   (2, 1, '{"es":"Borrador"}', NULL, 'borrador', 'draft', NULL, NULL);
@@ -210,8 +213,46 @@ class ImporterIntegrationTest {
             .jsonPath("$.data[0].attributes.sections[0].data.price").isEqualTo(19.9)
         web.get().uri("/api/v1/categories?filter[id]=71").header("Authorization", "Bearer $siteKey").exchange()
             .expectStatus().isOk.expectBody().jsonPath("$.data[0].attributes.name").isEqualTo("Camisas").jsonPath("$.data[0].attributes.isEnabled").isEqualTo(true)
+            .jsonPath("$.data[0].relationships.parent.data.id").isEqualTo("70")
         web.get().uri("/api/v1/legals").header("Authorization", "Bearer $siteKey").exchange()
             .expectStatus().isOk.expectBody().jsonPath("$.data[0].attributes.title").isEqualTo("Privacidad")
+
+        // GraphQL: secciones tipadas, archivos heredados con URL pública, categorías con jerarquía y opciones de los campos.
+        web.post().uri("/graphql").header("Authorization", "Bearer $siteKey").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("query" to "{ post(slug: \"primer-post\") { title seoMeta { title noindex } availableLocales type { apiId } sections { order component group { slug fieldDefinitions { name widget required localized options instructions subFields { name localized } } } media { field url } } } " +
+                "category(slug: \"camisas\") { name parent { name children { slug } } } categories { slug } legals { total } }")).exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.errors").doesNotExist()
+            .jsonPath("$.data.post.title").isEqualTo("Primer post").jsonPath("$.data.post.seoMeta.title").isEqualTo("SEO").jsonPath("$.data.post.seoMeta.noindex").isEqualTo(false)
+            .jsonPath("$.data.post.type.apiId").isEqualTo("post").jsonPath("$.data.post.availableLocales.length()").isEqualTo(2)
+            .jsonPath("$.data.post.sections[0].group.slug").isEqualTo("hero-banner")
+            .jsonPath("$.data.post.sections[0].media[0].field").isEqualTo("image")
+            .jsonPath("$.data.post.sections[0].media[0].url").isEqualTo("/api/v1/public/media/legacy/7/logo.png")
+            .jsonPath("$.data.post.sections[0].group.fieldDefinitions[?(@.name == 'heading')].required").isEqualTo(true)
+            .jsonPath("$.data.post.sections[0].group.fieldDefinitions[?(@.name == 'heading')].localized").isEqualTo(true)
+            .jsonPath("$.data.post.sections[0].group.fieldDefinitions[?(@.name == 'opts')].options[0].value").isEqualTo("uno")
+            .jsonPath("$.data.post.sections[0].group.fieldDefinitions[?(@.name == 'opts')].instructions").isEqualTo("Elige")
+            .jsonPath("$.data.post.sections[0].group.fieldDefinitions[?(@.name == 'buttons')].subFields.length()").isEqualTo(2)
+            .jsonPath("$.data.category.parent.name").isEqualTo("Ropa").jsonPath("$.data.category.parent.children[0].slug").isEqualTo("camisas")
+            .jsonPath("$.data.categories.length()").isEqualTo(2).jsonPath("$.data.legals.total").isEqualTo(1)
+        web.get().uri("/api/v1/schema").header("Authorization", "Bearer $siteKey").exchange().expectStatus().isOk.expectBody()
+            .jsonPath("$.default_locale").isEqualTo("es").jsonPath("$.groups[0].slug").isEqualTo("hero-banner")
+            .jsonPath("$.groups[0].fields[1].sub_fields.length()").isEqualTo(2)
+        val ts = web.get().uri("/api/v1/schema?format=typescript").header("Authorization", "Bearer $siteKey").exchange().expectStatus().isOk
+            .expectBody(String::class.java).returnResult().responseBody!!
+        assertTrue("__component: 'heroBannerSection'" in ts && "buttons?: Array<{ label?: string; url?: string }>" in ts, ts)
+
+        // «Solo lo que falta» respeta lo editado y lo borrado en el panel nuevo, y completa metadatos y ajustes que falten.
+        db.sql("UPDATE entries SET data = jsonb_set(data, '{es,title}', '\"Editado\"') WHERE legacy_ref = 'posts:1'").fetch().rowsUpdated().awaitSingle()
+        db.sql("UPDATE entries SET deleted_at = now() WHERE legacy_ref = 'pages:5'").fetch().rowsUpdated().awaitSingle()
+        db.sql("UPDATE content_types SET meta = '{\"fields\": {\"opts\": {\"ui\": \"radio\", \"options\": null}, \"nuevo\": {\"ui\": \"text\"}}}' WHERE api_id = 'heroBannerSection'").fetch().rowsUpdated().awaitSingle()
+        importer().run(ImportOptions(onlyMissing = true))
+        suspend fun text(sql: String) = db.sql(sql).map { r, _ -> r.get(0, String::class.java)!! }.one().awaitSingle()
+        assertEquals("Editado", text("SELECT data->'es'->>'title' FROM entries WHERE legacy_ref = 'posts:1'"))
+        assertEquals("true", text("SELECT (deleted_at IS NOT NULL)::text FROM entries WHERE legacy_ref = 'pages:5'"))
+        val meta = "FROM content_types WHERE api_id = 'heroBannerSection'"
+        assertEquals("radio", text("SELECT meta->'fields'->'opts'->>'ui' $meta")); assertEquals("uno", text("SELECT meta->'fields'->'opts'->'options'->0->>'value' $meta"))
+        assertEquals("text", text("SELECT meta->'fields'->'nuevo'->>'ui' $meta")); assertEquals("hero-banner", text("SELECT meta->'group'->>'slug' $meta"))
+        assertEquals("text", text("SELECT meta->'fields'->'heading'->>'ui' $meta"))
 
         // Clave sin `drafts:read`: el borrador no aparece (igual que ScopesToVisible del PHP).
         val publicKey = "cms_live_" + "P".repeat(40)

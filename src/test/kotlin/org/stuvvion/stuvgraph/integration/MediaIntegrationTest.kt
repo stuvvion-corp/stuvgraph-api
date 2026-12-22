@@ -150,6 +150,16 @@ class MediaIntegrationTest {
             .expectStatus().isFound.returnResult(Void::class.java).responseHeaders.location!!
         val got = http.send(HttpRequest.newBuilder(location).GET().build(), HttpResponse.BodyHandlers.ofByteArray())
         assertEquals(200, got.statusCode()); assertTrue(got.body().contentEquals(content))
+        // GraphQL ofrece la misma biblioteca, y las URLs /storage/{id}/… del CMS anterior siguen llegando al archivo.
+        web.post().uri("/graphql").key(readerKey).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("query" to "{ media(folder: \"/docs\") { total items { id url alt status size } } mediaItem(id: \"$id2\") { fileName createdAt } mediaFolders }")).exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.errors").doesNotExist().jsonPath("$.data.media.items[0].id").isEqualTo(id2)
+            .jsonPath("$.data.media.items[0].alt.es").isEqualTo("Una nota").jsonPath("$.data.mediaFolders[0]").isEqualTo("/docs").jsonPath("$.data.mediaItem.fileName").isEqualTo("Mi-Nota.txt")
+        web.post().uri("/graphql").key(readerKey).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("query" to "mutation { deleteMedia(id: \"$id2\") }")).exchange().expectStatus().isOk.expectBody().jsonPath("$.errors[0].extensions.code").isEqualTo("forbidden")
+        runBlocking { db.sql("UPDATE assets SET legacy_id = 77 WHERE id = :id").bind("id", UUID.fromString(id2)).fetch().rowsUpdated().awaitSingle() }
+        web.get().uri("/api/v1/public/media/legacy/77/Mi-Nota.txt").exchange().expectStatus().isFound
+        web.get().uri("/api/v1/public/media/legacy/77/otro.txt").exchange().expectStatus().isNotFound
         // Archivos pendientes no se entregan.
         web.get().uri("/api/v1/public/media/$id").exchange().expectStatus().isNotFound
 

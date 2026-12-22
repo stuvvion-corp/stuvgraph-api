@@ -36,19 +36,23 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
             val top = fieldsByGroup[g.id].orEmpty().filter { it.parentId == null }.sortedBy { it.order }
             val used = hashSetOf<String>()
             val legacyFields = linkedMapOf<String, Any?>()
+            val fieldsMeta = linkedMapOf<String, Any?>()
             val defs = top.map { f ->
                 val name = unique(LegacyMapping.fieldName(f.name), used).also { fieldNames[f.id] = it }
+                fieldsMeta[name] = editorMeta(f)
                 if (f.type.equals("repeater", true)) {
                     val itemApi = LegacyMapping.apiId(g.slug, LegacyMapping.pascal(f.name) + "Item")
                     val subUsed = hashSetOf<String>()
                     val subLegacy = linkedMapOf<String, Any?>()
+                    val subMeta = linkedMapOf<String, Any?>()
                     val subs = fieldsByGroup[g.id].orEmpty().filter { it.parentId == f.id }.sortedBy { it.order }.map { s ->
                         val sn = unique(LegacyMapping.fieldName(s.name), subUsed).also { fieldNames[s.id] = it }
                         subLegacy[sn] = mapOf("name" to s.name, "type" to s.type)
+                        subMeta[sn] = editorMeta(s)
                         def(sn, s)
                     }
                     extraComponents += TypeDraft(itemApi, "${g.title} · ${f.label}", null, ContentKind.COMPONENT, subs, legacy = mapOf("fields" to subLegacy),
-                        meta = mapOf("item" to true, "fields" to subLegacy.mapValues { (_, v) -> mapOf("ui" to ((v as Map<*, *>)["type"] as String).lowercase()) }))
+                        meta = mapOf("item" to true, "fields" to subMeta))
                     legacyFields[name] = mapOf("name" to f.name, "type" to f.type, "item" to itemApi)
                     FieldDefinition(name = name, label = f.label, type = FieldType.COMPONENT, component = itemApi, repeatable = true, localized = false, description = f.instructions)
                 } else {
@@ -60,7 +64,7 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
                 legacy = mapOf("cptId" to g.id, "slug" to g.slug, "title" to g.title, "fields" to legacyFields),
                 meta = mapOf(
                     "group" to mapOf("slug" to g.slug, "contentType" to g.contentType, "standalone" to g.standalone, "label" to g.standaloneLabel, "icon" to g.standaloneIcon),
-                    "fields" to legacyFields.mapValues { (_, v) -> mapOf("ui" to ((v as Map<*, *>)["type"] as String).lowercase()) },
+                    "fields" to fieldsMeta,
                 ))
         }
         val allComponents = components.values.map { it.apiId }
@@ -184,6 +188,12 @@ class LegacyPlanner(private val snapshot: LegacySnapshot, private val now: Insta
         }
         return ContentPlan(types, entries, warnings, locales)
     }
+
+    /** Lo que el editor necesita de cada campo y no cabe en su definición (mismas claves que guarda el panel). */
+    private fun editorMeta(f: LegacyField): Map<String, Any?> = linkedMapOf(
+        "ui" to f.type.lowercase(), "options" to f.options, "settings" to f.settings, "default" to f.defaultValue,
+        "translatable" to f.translatable, "required" to f.required,
+    ).filterValues { it != null }
 
     private fun def(name: String, f: LegacyField): FieldDefinition {
         val t = LegacyMapping.fieldType(f.type)
