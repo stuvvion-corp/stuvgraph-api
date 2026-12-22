@@ -22,6 +22,7 @@ import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.application.TypeSettingsCommand
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
+import org.stuvvion.stuvgraph.content.application.PreviewService
 import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
 import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
@@ -30,7 +31,7 @@ import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 /** REST v1. Parámetros estilo JSON:API (`filter[...]`, `page[number]`, `page[size]`, `sort`) como el CMS PHP. */
 @RestController
 @RequestMapping("/api/v1", produces = ["application/json", "application/vnd.api+json"])
-class ContentController(private val content: ContentService, private val projects: ProjectRepository) {
+class ContentController(private val content: ContentService, private val previews: PreviewService, private val projects: ProjectRepository) {
 
     private suspend fun project(auth: Authentication) = projects.find(auth.projectContext().projectId) ?: throw NotFoundException("project")
 
@@ -117,6 +118,11 @@ class ContentController(private val content: ContentService, private val project
         content.getEntry(auth.projectContext(), type, id.toString())
         return Document(ContentMapper.entry(content.changeStatus(auth.projectContext(), id, body.status), p.defaultLocale, p.defaultLocale))
     }
+
+    /** Enlace temporal para ver la entrada en el sitio del cliente antes de publicarla. */
+    @PostMapping("/entries/{type}/{id}/preview")
+    suspend fun preview(auth: Authentication, @PathVariable type: String, @PathVariable id: UUID, @RequestBody(required = false) body: PreviewRequest?): Document<*> =
+        Document(previews.create(auth.projectContext(), type, id.toString(), body?.locale))
 
     @GetMapping("/entries/{type}/{id}/versions")
     suspend fun versions(auth: Authentication, @PathVariable type: String, @PathVariable id: UUID): Document<*> {

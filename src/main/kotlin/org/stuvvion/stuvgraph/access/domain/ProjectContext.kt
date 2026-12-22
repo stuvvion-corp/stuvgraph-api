@@ -13,6 +13,8 @@ data class ProjectContext(
     val actor: String,
     val abilities: Set<String>,
     val readOnly: Boolean = false,
+    /** Entrada sin publicar que esta petición puede ver (cabecera `X-Preview-Token`), aunque no tenga `drafts:read`. */
+    val previewEntryId: UUID? = null,
 ) {
     /** Habilidad `recurso:acción`; `*` concede todo. Las claves de entorno `test` son de solo lectura. */
     fun can(ability: String): Boolean {

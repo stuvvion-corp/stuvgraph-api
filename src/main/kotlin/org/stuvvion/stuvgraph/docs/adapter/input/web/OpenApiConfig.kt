@@ -128,6 +128,7 @@ class OpenApiConfig(@Value("\${stuvgraph.docs.public-base-url:}") publicBase: St
             "PATCH /entries/{type}/{id}" to "Actualizar una entrada en un idioma",
             "DELETE /entries/{type}/{id}" to "Borrar una entrada",
             "POST /entries/{type}/{id}/publish" to "Publicar o programar",
+            "POST /entries/{type}/{id}/preview" to "Crear un enlace de vista previa",
             "POST /entries/{type}/{id}/status" to "Cambiar el estado editorial",
             "GET /entries/{type}/{id}/versions" to "Listar versiones",
             "POST /entries/{type}/{id}/versions/{version}/restore" to "Restaurar una versión",

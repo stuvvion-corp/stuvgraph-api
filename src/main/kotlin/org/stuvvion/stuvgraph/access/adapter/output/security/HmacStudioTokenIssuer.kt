@@ -45,13 +45,15 @@ class HmacStudioTokenIssuer(private val key: SecretKey?, private val ttl: Durati
     companion object {
         const val ISSUER = "stuvgraph-studio"
         const val AUDIENCE = "stuvgraph-api"
+        private const val SESSION_LABEL = "stuvgraph-studio-session-v1"
+        const val PREVIEW_LABEL = "stuvgraph-preview-v1"
 
         /** Clave HS256 derivada de la clave de cifrado (Base64, 32 bytes). Vacía = SSO de Studio desactivado. */
-        fun deriveKey(encryptionKey: String): SecretKey? {
+        fun deriveKey(encryptionKey: String, label: String = SESSION_LABEL): SecretKey? {
             if (encryptionKey.isBlank()) return null
             val master = Base64.getDecoder().decode(encryptionKey.trim())
             val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(master, "HmacSHA256")) }
-            return SecretKeySpec(mac.doFinal("stuvgraph-studio-session-v1".toByteArray()), "HmacSHA256")
+            return SecretKeySpec(mac.doFinal(label.toByteArray()), "HmacSHA256")
         }
     }
 }

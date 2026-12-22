@@ -18,6 +18,7 @@ import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
+import org.stuvvion.stuvgraph.content.application.PreviewService
 import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
 import org.stuvvion.stuvgraph.content.domain.ContentKind
 import org.stuvvion.stuvgraph.content.domain.ContentType
@@ -78,6 +79,7 @@ data class EntryVersionView(val v: EntryVersion) {
 data class AiTextView(val text: String, val generationId: String, val model: String, val inputTokens: Int, val outputTokens: Int)
 data class AiValuesView(val values: Any, val generationId: String, val model: String, val inputTokens: Int, val outputTokens: Int)
 data class AiSeoView(val title: String, val description: String, val slug: String, val keywords: List<String>, val generationId: String)
+data class EntryPreviewView(val token: String, val url: String?, val expiresAt: String)
 data class ContentLocalesView(val default: String, val active: List<String>)
 data class ContentTypeInput(val apiId: String, val name: String, val description: String?, val kind: ContentKind?, val fields: Any?)
 
@@ -87,6 +89,7 @@ class GraphqlController(
     private val projects: ProjectRepository,
     private val ai: AiService,
     private val search: SemanticSearchService,
+    private val previews: PreviewService,
 ) {
     private val fieldsType = object : TypeReference<List<FieldDefinition>>() {}
 
@@ -181,6 +184,10 @@ class GraphqlController(
         val instant = at?.let { runCatching { Instant.parse(it) }.getOrElse { throw InvalidInputException("at must be ISO-8601") } }
         return EntryView(content.publish(auth.projectContext(), uuid(id), instant), p.defaultLocale, p.defaultLocale)
     }
+
+    @MutationMapping
+    suspend fun createEntryPreview(auth: Authentication, @Argument type: String, @Argument id: String, @Argument locale: String?): EntryPreviewView =
+        previews.create(auth.projectContext(), type, uuid(id).toString(), locale).let { EntryPreviewView(it.token, it.url, it.expiresAt.toString()) }
 
     @MutationMapping
     suspend fun setEntryStatus(auth: Authentication, @Argument id: String, @Argument status: EntryStatus): EntryView {

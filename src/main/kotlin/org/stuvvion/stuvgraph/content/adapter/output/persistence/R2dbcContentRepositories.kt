@@ -127,7 +127,7 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
 
     override suspend fun search(projectId: UUID, query: EntryQuery): Page<Entry> {
         val where = StringBuilder("e.project_id = :p AND e.content_type_id = :t AND e.deleted_at IS NULL")
-        if (query.statuses != null) where.append(" AND e.status = ANY(:st)")
+        if (query.statuses != null) where.append(if (query.alsoEntryId == null) " AND e.status = ANY(:st)" else " AND (e.status = ANY(:st) OR e.id = :also)")
         if (query.slug != null) where.append(" AND e.slug = :slug")
         if (query.search != null) where.append(" AND to_tsvector('simple', e.data::text) @@ plainto_tsquery('simple', :q)")
         val order = when (query.sort) {
@@ -139,6 +139,7 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
         fun DatabaseClient.GenericExecuteSpec.binds(): DatabaseClient.GenericExecuteSpec {
             var s = bind("p", projectId).bind("t", query.contentTypeId)
             if (query.statuses != null) s = s.bind("st", query.statuses.map { it.name }.toTypedArray())
+            if (query.statuses != null && query.alsoEntryId != null) s = s.bind("also", query.alsoEntryId)
             if (query.slug != null) s = s.bind("slug", query.slug)
             if (query.search != null) s = s.bind("q", query.search)
             return s

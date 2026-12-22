@@ -82,7 +82,7 @@ class FakeEntries(private val clock: Clock, private val types: FakeTypes) : Entr
     override suspend fun findBySlug(projectId: UUID, contentTypeId: UUID, slug: String) = live(projectId).firstOrNull { it.contentTypeId == contentTypeId && it.slug == slug }
     override suspend fun findMany(projectId: UUID, ids: Collection<UUID>) = live(projectId).filter { it.id in ids }
     override suspend fun search(projectId: UUID, query: EntryQuery): Page<Entry> {
-        val all = live(projectId).filter { it.contentTypeId == query.contentTypeId && (query.statuses == null || it.status in query.statuses) && (query.slug == null || it.slug == query.slug) }
+        val all = live(projectId).filter { it.contentTypeId == query.contentTypeId && (query.statuses == null || it.status in query.statuses || it.id == query.alsoEntryId) && (query.slug == null || it.slug == query.slug) }
         return Page(all.drop((query.page - 1) * query.size).take(query.size), all.size.toLong(), query.page, query.size)
     }
     override suspend fun insert(projectId: UUID, entry: NewEntry): Entry {
