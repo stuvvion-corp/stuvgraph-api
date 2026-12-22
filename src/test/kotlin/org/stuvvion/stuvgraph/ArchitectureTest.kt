@@ -13,7 +13,7 @@ class ArchitectureTest {
         .check(classes)
 
     @Test fun `application does not depend on adapters or web`() = noClasses().that().resideInAPackage("..application..")
-        .and().resideOutsideOfPackage("..entitlements.application..") // PlanContentLimits cuenta filas con DatabaseClient (adaptador ligero)
+        .and().resideOutsideOfPackage("..entitlements.application..") // PlanLimits cuenta filas con DatabaseClient (adaptador ligero)
         .should().dependOnClassesThat().resideInAnyPackage("..adapter.input..", "org.springframework.web..", "org.springframework.r2dbc..", "org.springframework.ai..")
         .check(classes)
 

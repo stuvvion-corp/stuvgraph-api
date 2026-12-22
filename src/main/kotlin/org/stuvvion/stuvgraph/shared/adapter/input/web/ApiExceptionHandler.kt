@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.bind.support.WebExchangeBindException
+import org.springframework.web.server.ResponseStatusException
 import org.springframework.web.server.ServerWebInputException
 import org.stuvvion.stuvgraph.shared.domain.ConflictException
 import org.stuvvion.stuvgraph.shared.domain.EntitlementException
@@ -36,6 +37,12 @@ class ApiExceptionHandler {
     @ExceptionHandler(WebExchangeBindException::class) fun bind(e: WebExchangeBindException) =
         r(HttpStatus.UNPROCESSABLE_CONTENT, "validation_failed", "invalid input", e.fieldErrors.associate { it.field to (it.defaultMessage ?: "invalid") })
     @ExceptionHandler(ServerWebInputException::class) fun input(e: ServerWebInputException) = r(HttpStatus.BAD_REQUEST, "invalid_input", "malformed request")
+    /** Rutas inexistentes (404), método (405) o tipo de contenido (415) no admitidos: son errores de quien llama, no un 500. */
+    @ExceptionHandler(ResponseStatusException::class) fun status(e: ResponseStatusException): ResponseEntity<ErrorResponse> {
+        val s = HttpStatus.resolve(e.statusCode.value()) ?: HttpStatus.INTERNAL_SERVER_ERROR
+        if (s.is5xxServerError) log.error("unhandled {}", e.javaClass.name)
+        return r(s, s.name.lowercase(), s.reasonPhrase.lowercase())
+    }
     @ExceptionHandler(Exception::class) fun other(e: Exception): ResponseEntity<ErrorResponse> {
         log.error("unhandled {}", e.javaClass.name)
         return r(HttpStatus.INTERNAL_SERVER_ERROR, "internal_error", "unexpected error")

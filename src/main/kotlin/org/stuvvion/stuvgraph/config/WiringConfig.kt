@@ -44,7 +44,13 @@ import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
 import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
 import org.stuvvion.stuvgraph.entitlements.application.CachedEntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.application.EntitlementSource
-import org.stuvvion.stuvgraph.entitlements.application.PlanContentLimits
+import org.stuvvion.stuvgraph.entitlements.application.PlanLimits
+import org.stuvvion.stuvgraph.observability.adapter.input.scheduler.ObservabilityScheduler
+import org.stuvvion.stuvgraph.observability.adapter.input.web.RequestLogFilter
+import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcRequestLogRepository
+import org.stuvvion.stuvgraph.observability.application.ObservabilityService
+import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
+import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.EmbeddingIndexHandler
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.StuvgraphSchedulers
 import org.stuvvion.stuvgraph.outbox.adapter.output.persistence.R2dbcOutboxRepository
@@ -142,13 +148,15 @@ class WiringConfig {
         web: WebClient, tokens: ServiceTokenProvider, clock: Clock, @Value("\${stuvgraph.management.app-key:stuvgraph}") appKey: String,
     ): UsageReporter = if (enabled) ManagementUsageReporter(web, tokens, appKey, clock) else UsageReporter { _, _, _, _, _ -> }
 
+    @Bean fun planLimits(gate: EntitlementsGate, db: DatabaseClient) = PlanLimits(gate, db)
+
     // ---- Contenido
     @Bean fun contentTypeRepository(db: DatabaseClient): ContentTypeRepository = R2dbcContentTypeRepository(db)
     @Bean fun entryRepository(db: DatabaseClient): EntryRepository = R2dbcEntryRepository(db)
     @Bean fun outboxRepository(db: DatabaseClient): OutboxRepository = R2dbcOutboxRepository(db)
 
-    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, gate: EntitlementsGate, db: DatabaseClient, clock: Clock) =
-        ContentService(types, entries, projects, OutboxContentEvents(outbox), PlanContentLimits(gate, db), clock)
+    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock) =
+        ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock)
 
     // ---- IA (Amazon Bedrock)
     @Bean fun textModel(
@@ -185,14 +193,21 @@ class WiringConfig {
         webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, clock: Clock,
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
     ) = WebhookDispatcher(webhooks, deliveries, cipher, WebClientWebhookSender(allowPrivate), { JsonCodec.mapper.writeValueAsBytes(it) }, clock)
-    @Bean fun workspaceService(db: DatabaseClient, clock: Clock) =
-        WorkspaceService(R2dbcProjectAdminRepository(db), R2dbcApiKeyAdminRepository(db), clock)
+    @Bean fun workspaceService(db: DatabaseClient, limits: PlanLimits, clock: Clock) =
+        WorkspaceService(R2dbcProjectAdminRepository(db), R2dbcApiKeyAdminRepository(db), limits, clock)
 
     @Bean fun webhookService(
-        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, dispatcher: WebhookDispatcher,
+        webhooks: WebhookRepository, deliveries: DeliveryRepository, cipher: SecretCipher, dispatcher: WebhookDispatcher, limits: PlanLimits,
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
-    ) = WebhookService(webhooks, deliveries, cipher, dispatcher, allowInternalTargets = allowPrivate)
+    ) = WebhookService(webhooks, deliveries, cipher, dispatcher, limits, allowInternalTargets = allowPrivate)
     @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
+
+    // ---- Observabilidad: peticiones hechas con clave API
+    @Bean fun requestLogRepository(db: DatabaseClient): RequestLogRepository = R2dbcRequestLogRepository(db)
+    @Bean fun requestLogBuffer(logs: RequestLogRepository) = RequestLogBuffer(logs)
+    @Bean fun requestLogFilter(buffer: RequestLogBuffer, clock: Clock) = RequestLogFilter(buffer, clock)
+    @Bean fun observabilityService(logs: RequestLogRepository, gate: EntitlementsGate, clock: Clock) = ObservabilityService(logs, gate, clock)
+    @Bean fun observabilityScheduler(buffer: RequestLogBuffer, service: ObservabilityService) = ObservabilityScheduler(buffer, service)
 
     // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
     @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()

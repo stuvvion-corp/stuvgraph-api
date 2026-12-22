@@ -2,10 +2,14 @@ package org.stuvvion.stuvgraph.integration
 
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.test.assertEquals
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
@@ -21,19 +25,26 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
+import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
+import org.stuvvion.stuvgraph.observability.application.ObservabilityService
+import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
+import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
+import org.stuvvion.stuvgraph.observability.domain.LogFilter
+import org.stuvvion.stuvgraph.observability.domain.RequestLog
 import reactor.core.publisher.Mono
 
 /** Flujo del panel con JWT de Management (decodificador de prueba): organización vacía → crear proyecto → claves API. */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@Import(ApiIntegrationTest.FakeBedrock::class, WorkspaceIntegrationTest.FakeJwt::class)
+@Import(ApiIntegrationTest.FakeBedrock::class, WorkspaceIntegrationTest.FakeJwt::class, WorkspaceIntegrationTest.FakePlan::class)
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "spring.ai.model.chat=none", "spring.ai.model.embedding=none",
         "stuvgraph.management.enabled=false", "stuvgraph.security.jwks-uri=http://localhost:1/jwks",
         "stuvgraph.outbox.relay-delay-ms=600000", "stuvgraph.scheduling.publish-delay-ms=600000",
-        "stuvgraph.webhooks.dispatch-delay-ms=600000",
+        "stuvgraph.webhooks.dispatch-delay-ms=600000", "stuvgraph.observability.flush-delay-ms=600000",
         "stuvgraph.security.encryption-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
     ],
 )
@@ -41,6 +52,8 @@ class WorkspaceIntegrationTest {
 
     companion object {
         val pg = PostgreSQLContainer(DockerImageName.parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres")).apply { start() }
+
+        val plans = ConcurrentHashMap<UUID, OrgEntitlements>()
 
         @JvmStatic @DynamicPropertySource
         fun props(r: DynamicPropertyRegistry) {
@@ -57,6 +70,14 @@ class WorkspaceIntegrationTest {
             if (p.size != 4 || p[0] != "test") Mono.error(BadJwtException("bad"))
             else Mono.just(Jwt.withTokenValue(token).header("alg", "none").subject(p[1]).claim("org_id", p[2]).claim("role", p[3])
                 .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build())
+        }
+    }
+
+    /** Plan por organización; sin entrada, ilimitado (como Management desactivado). */
+    @TestConfiguration
+    class FakePlan {
+        @Bean @Primary fun fakeGate() = object : EntitlementsGate {
+            override suspend fun forOrganization(organizationId: UUID) = plans[organizationId] ?: OrgEntitlements.UNLIMITED
         }
     }
 
@@ -110,5 +131,97 @@ class WorkspaceIntegrationTest {
 
         web.delete().uri("/api/v1/api-keys/$keyId").header("Authorization", "Bearer $owner").header("X-Project-Id", projectId).exchange().expectStatus().isNoContent
         get("/api/v1/content-types", token).expectStatus().isUnauthorized
+    }
+
+    @Test
+    fun `plan limits stop new projects, keys, webhooks and locales without touching what exists`() {
+        val limited = UUID.randomUUID()
+        val user = "test|owner-2|$limited|OWNER"
+        fun plan(projects: Long, keys: Long, hooks: Long, locales: Long) {
+            plans[limited] = OrgEntitlements.UNLIMITED.copy(projectsMax = projects, apiKeysMax = keys, webhooksMax = hooks, localesMax = locales)
+        }
+        fun WebTestClient.ResponseSpec.id() =
+            Regex("\"id\":\"([0-9a-f-]{36})\"").find(expectStatus().isCreated.expectBody().returnResult().responseBody!!.decodeToString())!!.groupValues[1]
+        fun WebTestClient.ResponseSpec.blockedBy(key: String) =
+            expectStatus().isEqualTo(402).expectBody().jsonPath("$.code").isEqualTo("plan_required").jsonPath("$.message").value<String> { check(key in it) { it } }
+        fun change(id: String, body: String) = web.patch().uri("/api/v1/projects/$id").header("Authorization", "Bearer $user")
+            .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange()
+
+        plan(projects = 1, keys = 1, hooks = 1, locales = 2)
+        post("/api/v1/projects", user, """{"name":"A","defaultLocale":"es","locales":["en","fr"]}""").blockedBy("cms.locales.max=2")
+        val project = post("/api/v1/projects", user, """{"name":"A","defaultLocale":"es","locales":["en"]}""").id()
+        post("/api/v1/projects", user, """{"name":"B"}""").blockedBy("cms.projects.max=1")
+
+        val key = """{"name":"Web","abilities":["entries:read"]}"""
+        val keyId = post("/api/v1/api-keys", user, key, project).id()
+        post("/api/v1/api-keys", user, key, project).blockedBy("cms.api_keys.max=1")
+        web.delete().uri("/api/v1/api-keys/$keyId").header("Authorization", "Bearer $user").header("X-Project-Id", project).exchange().expectStatus().isNoContent
+        post("/api/v1/api-keys", user, key, project).id() // la revocada libera la plaza
+
+        val hook = """{"name":"H","url":"https://hooks.example.com/x","events":["entry.published"]}"""
+        post("/api/v1/webhooks", user, hook, project).id()
+        post("/api/v1/webhooks", user, hook, project).blockedBy("cms.webhooks.max=1")
+
+        // Bajar de plan: se puede renombrar y quitar idiomas, pero no añadir.
+        plan(projects = 1, keys = 1, hooks = 1, locales = 1)
+        change(project, """{"name":"A2","defaultLocale":"es","locales":["en"]}""").expectStatus().isOk
+        change(project, """{"name":"A2","defaultLocale":"es","locales":["en","fr"]}""").blockedBy("cms.locales.max=1")
+
+        plans[limited] = OrgEntitlements.NONE
+        post("/api/v1/projects", user, """{"name":"C"}""").expectStatus().isEqualTo(402)
+        get("/api/v1/projects", user).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1)
+    }
+
+    @Autowired lateinit var requestLogs: RequestLogRepository
+    @Autowired lateinit var buffer: RequestLogBuffer
+    @Autowired lateinit var observability: ObservabilityService
+
+    @Test
+    fun `requests made with an api key are logged, measured and pruned by plan`() = runBlocking<Unit> {
+        val tenant = UUID.randomUUID()
+        val user = "test|owner-3|$tenant|OWNER"
+        fun id(body: String) = Regex("\"id\":\"([0-9a-f-]{36})\"").find(body)!!.groupValues[1]
+        fun WebTestClient.ResponseSpec.text() = expectBody().returnResult().responseBody!!.decodeToString()
+        val project = id(post("/api/v1/projects", user, """{"name":"Obs"}""").expectStatus().isCreated.text())
+        val key = Regex("cms_live_[A-Za-z0-9]{40}").find(
+            post("/api/v1/api-keys", user, """{"name":"Web","abilities":["content-types:read","entries:read"]}""", project).expectStatus().isCreated.text(),
+        )!!.value
+
+        get("/api/v1/content-types?email=persona@example.com", key).expectStatus().isOk.expectHeader().exists("X-Request-Id")
+        get("/api/v1/entries/missing-type", key).expectStatus().isNotFound
+        post("/graphql", key, """{"query":"{ contentLocales }"}""").expectStatus().isOk
+        get("/api/v1/nope", key).expectStatus().isNotFound
+        buffer.flush()
+
+        get("/api/v1/observability/overview?period=1h", user, project).expectStatus().isOk.expectBody()
+            .jsonPath("$.data.attributes.totals.requests").isEqualTo(4).jsonPath("$.data.attributes.totals.errors4xx").isEqualTo(2)
+            .jsonPath("$.data.attributes.totals.errors5xx").isEqualTo(0).jsonPath("$.data.attributes.consumers[0].credential").isEqualTo("Web")
+            .jsonPath("$.data.attributes.series.length()").value<Int> { check(it >= 60) }
+            .jsonPath("$.data.attributes.routes[?(@.route=='/api/v1/entries/{type}')].requests").isEqualTo(1)
+        val logs = get("/api/v1/observability/logs", user, project).expectStatus().isOk.text()
+        check("persona@example.com" !in logs) { "la cadena de consulta no se guarda" }
+        check("\"/graphql\"" in logs)
+        get("/api/v1/observability/logs?status=4xx&method=get&q=missing_type", user, project).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(0)
+        get("/api/v1/observability/logs?status=404&q=missing-type", user, project).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1)
+        val first = get("/api/v1/observability/logs?limit=3", user, project).expectStatus().isOk.text()
+        val next = Regex("\"nextBeforeId\":(\\d+)").find(first)!!.groupValues[1]
+        get("/api/v1/observability/logs?limit=3&beforeId=$next", user, project).expectStatus().isOk.expectBody()
+            .jsonPath("$.data.length()").isEqualTo(1).jsonPath("$.meta.nextBeforeId").doesNotExist()
+        get("/api/v1/observability/logs/$next", user, project).expectStatus().isOk
+        get("/api/v1/observability/logs/$next", owner).expectStatus().value { check(it == 403 || it == 404) }
+        get("/api/v1/observability/overview", key).expectStatus().isForbidden
+        get("/api/v1/observability/overview?period=2d", user, project).expectStatus().isEqualTo(422)
+
+        // Retención del plan: 7 días. Un periodo mayor es 402 y la limpieza borra solo lo antiguo.
+        plans[tenant] = OrgEntitlements.UNLIMITED.copy(logRetentionDays = 7)
+        get("/api/v1/observability/overview?period=30d", user, project).expectStatus().isEqualTo(402)
+        val pid = UUID.fromString(project)
+        fun old(days: Long) = RequestLog(UUID.randomUUID(), pid, null, "GET", "/x", "/x", 500, 10, 0, null, null, Instant.now().minusSeconds(days * 86_400))
+        requestLogs.insert(listOf(old(8), old(6), old(1).copy(projectId = UUID.randomUUID())))
+        val all = LogFilter(null, null, "/x", null, null)
+        assertEquals(2, requestLogs.list(pid, Instant.EPOCH, all, 10).size)
+        observability.prune()
+        assertEquals(1, requestLogs.list(pid, Instant.EPOCH, all, 10).size)
+        plans.remove(tenant)
     }
 }

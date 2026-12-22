@@ -34,6 +34,8 @@ import org.stuvvion.stuvgraph.content.domain.FieldDefinition
 import org.stuvvion.stuvgraph.content.domain.LocalizedData
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
+import org.stuvvion.stuvgraph.webhooks.application.WebhookLimits
+import org.stuvvion.stuvgraph.workspace.application.WorkspaceLimits
 
 class MutableClock(var now: Instant = Instant.parse("2026-12-12T10:00:00Z")) : Clock() {
     override fun getZone() = ZoneOffset.UTC
@@ -108,9 +110,13 @@ class RecordingEvents : ContentEvents {
     override suspend fun entryChanged(entry: Entry, event: String) { events += entry.id to event }
 }
 
-object NoLimits : ContentLimits {
+object NoLimits : ContentLimits, WorkspaceLimits, WebhookLimits {
     override suspend fun checkCanCreateEntry(projectId: UUID, organizationId: UUID) = Unit
     override suspend fun checkCanCreateType(projectId: UUID, organizationId: UUID) = Unit
+    override suspend fun checkCanCreateProject(organizationId: UUID) = Unit
+    override suspend fun checkCanCreateApiKey(organizationId: UUID) = Unit
+    override suspend fun checkLocales(organizationId: UUID, count: Int) = Unit
+    override suspend fun checkCanCreateWebhook(organizationId: UUID) = Unit
 }
 
 class FixedGate(var value: OrgEntitlements = OrgEntitlements.UNLIMITED) : EntitlementsGate {

@@ -87,6 +87,11 @@ class ManagementEntitlementSource(
                 entriesMax = int("cms.entries.max"),
                 contentTypesMax = int("cms.content_types.max"),
                 aiTokensMonthly = int("ai.tokens.monthly"),
+                projectsMax = int("cms.projects.max"),
+                apiKeysMax = int("cms.api_keys.max"),
+                webhooksMax = int("cms.webhooks.max"),
+                localesMax = int("cms.locales.max"),
+                logRetentionDays = int("observability.log_retention_days"),
             )
         }
     }

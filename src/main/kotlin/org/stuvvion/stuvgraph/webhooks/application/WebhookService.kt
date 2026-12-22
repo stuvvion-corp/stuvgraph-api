@@ -54,6 +54,11 @@ fun interface PayloadWriter {
     fun write(value: Map<String, Any?>): ByteArray
 }
 
+/** Límite del plan (Management) para el número de webhooks. Lanza `EntitlementException` si no se puede. */
+fun interface WebhookLimits {
+    suspend fun checkCanCreateWebhook(organizationId: UUID)
+}
+
 // ---------------------------------------------------------------- Casos de uso
 const val WEBHOOKS_MANAGE = "webhooks:manage"
 
@@ -64,6 +69,7 @@ class WebhookService(
     private val deliveries: DeliveryRepository,
     private val cipher: SecretCipher,
     private val dispatcher: WebhookDispatcher,
+    private val limits: WebhookLimits,
     private val allowInternalTargets: Boolean = false,
     private val random: SecureRandom = SecureRandom(),
 ) {
@@ -75,9 +81,12 @@ class WebhookService(
     suspend fun create(ctx: ProjectContext, name: String, url: String, events: Collection<String>, environment: String = "live"): CreatedWebhook {
         ctx.require(WEBHOOKS_MANAGE)
         if (environment !in setOf("live", "test")) throw InvalidInputException("invalid environment", mapOf("environment" to "live or test"))
+        val cleanName = name.trim().ifEmpty { throw InvalidInputException("name required", mapOf("name" to "required")) }
+        val target = WebhookUrlPolicy.check(url, allowInternalTargets)
+        val subscribed = WebhookEvents.validate(events)
+        limits.checkCanCreateWebhook(ctx.organizationId)
         val secret = newSecret()
-        val w = webhooks.insert(ctx.projectId, name.trim().ifEmpty { throw InvalidInputException("name required", mapOf("name" to "required")) },
-            WebhookUrlPolicy.check(url, allowInternalTargets), WebhookEvents.validate(events), environment, cipher.encrypt(secret))
+        val w = webhooks.insert(ctx.projectId, cleanName, target, subscribed, environment, cipher.encrypt(secret))
         return CreatedWebhook(w, secret)
     }
 

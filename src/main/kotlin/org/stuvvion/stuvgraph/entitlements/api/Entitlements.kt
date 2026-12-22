@@ -9,11 +9,17 @@ data class OrgEntitlements(
     val entriesMax: Long?,
     val contentTypesMax: Long?,
     val aiTokensMonthly: Long?,
+    val projectsMax: Long? = null,
+    val apiKeysMax: Long? = null,
+    val webhooksMax: Long? = null,
+    val localesMax: Long? = null,
+    /** Días de registros de peticiones. null = el valor por defecto de la app. */
+    val logRetentionDays: Long? = null,
 ) {
     fun hasModule(name: String) = active && ("*" in modules || name in modules)
 
     companion object {
-        val NONE = OrgEntitlements(false, emptySet(), 0, 0, 0)
+        val NONE = OrgEntitlements(false, emptySet(), 0, 0, 0, 0, 0, 0, 0)
         /** Solo para desarrollo local sin Management (perfil dev). */
         val UNLIMITED = OrgEntitlements(true, setOf("*"), null, null, null)
     }
