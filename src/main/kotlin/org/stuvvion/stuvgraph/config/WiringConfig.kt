@@ -48,9 +48,16 @@ import org.stuvvion.stuvgraph.entitlements.application.PlanLimits
 import org.stuvvion.stuvgraph.observability.adapter.input.scheduler.ObservabilityScheduler
 import org.stuvvion.stuvgraph.observability.adapter.input.web.RequestLogFilter
 import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcRequestLogRepository
+import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcSiteRepository
+import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcWebEventRepository
 import org.stuvvion.stuvgraph.observability.application.ObservabilityService
 import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
 import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
+import org.stuvvion.stuvgraph.observability.application.Retention
+import org.stuvvion.stuvgraph.observability.application.SiteRepository
+import org.stuvvion.stuvgraph.observability.application.WebAnalyticsService
+import org.stuvvion.stuvgraph.observability.application.WebEventBuffer
+import org.stuvvion.stuvgraph.observability.application.WebEventRepository
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.EmbeddingIndexHandler
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.StuvgraphSchedulers
 import org.stuvvion.stuvgraph.outbox.adapter.output.persistence.R2dbcOutboxRepository
@@ -206,8 +213,16 @@ class WiringConfig {
     @Bean fun requestLogRepository(db: DatabaseClient): RequestLogRepository = R2dbcRequestLogRepository(db)
     @Bean fun requestLogBuffer(logs: RequestLogRepository) = RequestLogBuffer(logs)
     @Bean fun requestLogFilter(buffer: RequestLogBuffer, clock: Clock) = RequestLogFilter(buffer, clock)
-    @Bean fun observabilityService(logs: RequestLogRepository, gate: EntitlementsGate, clock: Clock) = ObservabilityService(logs, gate, clock)
-    @Bean fun observabilityScheduler(buffer: RequestLogBuffer, service: ObservabilityService) = ObservabilityScheduler(buffer, service)
+    @Bean fun observabilityService(logs: RequestLogRepository, retention: Retention, clock: Clock) = ObservabilityService(logs, retention, clock)
+    @Bean fun retention(gate: EntitlementsGate, clock: Clock) = Retention(gate, clock)
+    // Visitas y Web Vitals de los sitios del cliente
+    @Bean fun siteRepository(db: DatabaseClient): SiteRepository = R2dbcSiteRepository(db)
+    @Bean fun webEventRepository(db: DatabaseClient): WebEventRepository = R2dbcWebEventRepository(db)
+    @Bean fun webEventBuffer(events: WebEventRepository) = WebEventBuffer(events)
+    @Bean fun webAnalyticsService(sites: SiteRepository, events: WebEventRepository, buffer: WebEventBuffer, limits: PlanLimits, retention: Retention, clock: Clock) =
+        WebAnalyticsService(sites, events, buffer, limits, retention, clock)
+    @Bean fun observabilityScheduler(requests: RequestLogBuffer, web: WebEventBuffer, retention: Retention, logs: RequestLogRepository, events: WebEventRepository) =
+        ObservabilityScheduler(listOf(requests, web), retention, listOf(logs, events))
 
     // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
     @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()

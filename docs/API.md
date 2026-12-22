@@ -88,6 +88,25 @@ Habilidad `observability:read` (roles `OWNER`/`ADMIN`). Se registran las peticio
 
 GraphQL responde `200` aunque una operación falle, así que esos errores no cuentan como `5xx`.
 
+### Visitas y Web Vitals
+Se añade el sitio (habilidad `observability:manage`) y se pega el script en su HTML. El plan limita los sitios (`observability.projects.max`) y la retención es la misma.
+
+```html
+<script defer src="https://cms.stuvvion.com/v2/public/observability/sdk.js" data-site="site_…"></script>
+```
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET/POST | `/observability/sites` | Listar / añadir `{"name", "domain"}`. Devuelve `siteKey`, que es pública |
+| DELETE | `/observability/sites/{id}` | Borra el sitio y sus datos |
+| GET | `/observability/web?period=&site=` | Vistas, visitas, páginas, procedencia, dispositivos y percentil 75 de LCP, INP, CLS, FCP y TTFB |
+| GET | `/public/observability/sdk.js` | **Sin credencial**: el script |
+| POST | `/public/observability/events` | **Sin credencial**: lo llama el script. `202`; `401` clave desconocida; `403` otro dominio; `413` más de 64 KB; `429` más de 600 envíos por minuto y sitio |
+
+- Una **visita** es una vista que llega desde otro dominio o sin procedencia. No se cuentan visitantes únicos: haría falta identificarlos.
+- Sin cookies ni almacenamiento en el navegador. No se guardan IP, navegador ni cadena de consulta; de la procedencia, solo el dominio.
+- Solo se aceptan envíos desde el dominio registrado y sus subdominios. Si el sitio usa `Content-Security-Policy`, debe permitir el dominio de la API en `script-src` y `connect-src`.
+
 ## GraphQL `/graphql`
 Esquema en `src/main/resources/graphql/schema.graphqls` (cada campo con su descripción). Misma lógica, permisos y visibilidad que REST.
 

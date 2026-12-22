@@ -4,7 +4,9 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.assertEquals
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -27,11 +29,14 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
-import org.stuvvion.stuvgraph.observability.application.ObservabilityService
+import org.stuvvion.stuvgraph.observability.application.Retention
+import org.stuvvion.stuvgraph.observability.application.WebEventBuffer
+import org.stuvvion.stuvgraph.observability.application.WebEventRepository
 import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
 import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
 import org.stuvvion.stuvgraph.observability.domain.LogFilter
 import org.stuvvion.stuvgraph.observability.domain.RequestLog
+import org.stuvvion.stuvgraph.observability.domain.WebEvent
 import reactor.core.publisher.Mono
 
 /** Flujo del panel con JWT de Management (decodificador de prueba): organización vacía → crear proyecto → claves API. */
@@ -174,7 +179,9 @@ class WorkspaceIntegrationTest {
 
     @Autowired lateinit var requestLogs: RequestLogRepository
     @Autowired lateinit var buffer: RequestLogBuffer
-    @Autowired lateinit var observability: ObservabilityService
+    @Autowired lateinit var retention: Retention
+    @Autowired lateinit var webBuffer: WebEventBuffer
+    @Autowired lateinit var webEvents: WebEventRepository
 
     @Test
     fun `requests made with an api key are logged, measured and pruned by plan`() = runBlocking<Unit> {
@@ -191,7 +198,8 @@ class WorkspaceIntegrationTest {
         get("/api/v1/entries/missing-type", key).expectStatus().isNotFound
         post("/graphql", key, """{"query":"{ contentLocales }"}""").expectStatus().isOk
         get("/api/v1/nope", key).expectStatus().isNotFound
-        buffer.flush()
+        // El registro se anota al terminar la petición, que puede ser un instante después de que el cliente reciba la respuesta.
+        withTimeout(5_000) { do { buffer.flush(); delay(50) } while (requestLogs.totals(UUID.fromString(project), Instant.EPOCH, Instant.now()).requests < 4) }
 
         get("/api/v1/observability/overview?period=1h", user, project).expectStatus().isOk.expectBody()
             .jsonPath("$.data.attributes.totals.requests").isEqualTo(4).jsonPath("$.data.attributes.totals.errors4xx").isEqualTo(2)
@@ -220,8 +228,71 @@ class WorkspaceIntegrationTest {
         requestLogs.insert(listOf(old(8), old(6), old(1).copy(projectId = UUID.randomUUID())))
         val all = LogFilter(null, null, "/x", null, null)
         assertEquals(2, requestLogs.list(pid, Instant.EPOCH, all, 10).size)
-        observability.prune()
+        retention.prune(requestLogs)
         assertEquals(1, requestLogs.list(pid, Instant.EPOCH, all, 10).size)
+        plans.remove(tenant)
+    }
+
+    @Test
+    fun `a client site sends views and vitals only from its own domain`() = runBlocking<Unit> {
+        val tenant = UUID.randomUUID()
+        val user = "test|owner-4|$tenant|OWNER"
+        plans[tenant] = OrgEntitlements.UNLIMITED.copy(sitesMax = 1, logRetentionDays = 7)
+        fun WebTestClient.ResponseSpec.text() = expectBody().returnResult().responseBody!!.decodeToString()
+        val project = Regex("\"id\":\"([0-9a-f-]{36})\"").find(post("/api/v1/projects", user, """{"name":"Web"}""").expectStatus().isCreated.text())!!.groupValues[1]
+
+        post("/api/v1/observability/sites", user, """{"name":"Mal","domain":"localhost"}""", project).expectStatus().isEqualTo(422)
+        post("/api/v1/observability/sites", "test|e|$tenant|EDITOR", """{"name":"No","domain":"example.com"}""", project).expectStatus().isForbidden
+        val created = post("/api/v1/observability/sites", user, """{"name":"Tienda","domain":"https://www.Example.com/es"}""", project).expectStatus().isCreated.text()
+        check("\"domain\":\"example.com\"" in created)
+        val key = Regex("site_[A-Za-z0-9]{24}").find(created)!!.value
+        val site = Regex("\"id\":\"([0-9a-f-]{36})\"").find(created)!!.groupValues[1]
+        post("/api/v1/observability/sites", user, """{"name":"Otra","domain":"otra.com"}""", project).expectStatus().isEqualTo(402)
+
+        web.get().uri("/api/v1/public/observability/sdk.js").exchange().expectStatus().isOk.expectHeader().contentTypeCompatibleWith("application/javascript")
+            .expectHeader().valueMatches("Cache-Control", ".*max-age=3600.*")
+        fun send(origin: String?, body: String) = web.post().uri("/api/v1/public/observability/events").contentType(MediaType.TEXT_PLAIN)
+            .apply { if (origin != null) header("Origin", origin) }.bodyValue(body).exchange()
+        val events = """[{"type":"view","path":"/es?email=persona@example.com","device":"mobile","entry":true,"referrer":"google.com"},
+            {"type":"view","path":"/precios","device":"mobile"},{"type":"vital","name":"LCP","value":2000,"path":"/es","device":"mobile"},
+            {"type":"vital","name":"LCP","value":5000,"path":"/es","device":"mobile"},{"type":"vital","name":"CLS","value":0.05,"path":"/es","device":"mobile"},
+            {"type":"vital","name":"LCP","value":-1,"path":"/es","device":"mobile"},{"type":"vital","name":"XXX","value":1,"path":"/es","device":"mobile"},
+            {"type":"view","path":"sin-barra","device":"mobile"},{"type":"view","path":"/x\u0000","device":"nevera"},{"type":"view","path":"/nul\u0000","device":"desktop"}]"""
+        val body = """{"site":"$key","events":$events}"""
+        send("https://shop.example.com", body).expectStatus().isAccepted.expectHeader().valueEquals("Access-Control-Allow-Origin", "*")
+        send("https://evil-example.com", body).expectStatus().isForbidden
+        send(null, body).expectStatus().isForbidden
+        send("https://example.com", body.replace(key, "site_" + "x".repeat(24))).expectStatus().isUnauthorized
+        send("https://example.com", "no es json").expectStatus().isBadRequest
+        send("https://example.com", "x".repeat(70_000)).expectStatus().isEqualTo(413)
+        webBuffer.flush()
+
+        val overview = get("/api/v1/observability/web?period=1h&site=$site", user, project).expectStatus().isOk.text()
+        check("persona@example.com" !in overview)
+        get("/api/v1/observability/web?period=1h", user, project).expectStatus().isOk.expectBody()
+            .jsonPath("$.data.attributes.totals.views").isEqualTo(3).jsonPath("$.data.attributes.totals.visits").isEqualTo(1)
+            .jsonPath("$.data.attributes.previous.views").isEqualTo(0)
+            .jsonPath("$.data.attributes.vitals.length()").isEqualTo(2)
+            .jsonPath("$.data.attributes.vitals[0].name").isEqualTo("LCP").jsonPath("$.data.attributes.vitals[0].p75").isEqualTo(4250.0)
+            .jsonPath("$.data.attributes.vitals[0].rating").isEqualTo("poor").jsonPath("$.data.attributes.vitals[0].good").isEqualTo(1)
+            .jsonPath("$.data.attributes.pages[?(@.path=='/es')].lcpP75").isEqualTo(4250.0)
+            .jsonPath("$.data.attributes.pages[?(@.path=='/nul')].views").isEqualTo(1)
+            .jsonPath("$.data.attributes.referrers[0].name").isEqualTo("google.com")
+            .jsonPath("$.data.attributes.devices[0].name").isEqualTo("mobile").jsonPath("$.data.attributes.devices[0].count").isEqualTo(2)
+        get("/api/v1/observability/web?period=1h&site=${UUID.randomUUID()}", user, project).expectStatus().isOk.expectBody().jsonPath("$.data.attributes.totals.views").isEqualTo(0)
+        get("/api/v1/observability/web?period=30d", user, project).expectStatus().isEqualTo(402)
+        get("/api/v1/observability/sites", user, project).expectStatus().isOk.expectBody().jsonPath("$.data[0].attributes.lastSeenAt").exists()
+
+        // Retención y borrado del sitio.
+        val pid = UUID.fromString(project)
+        fun old(days: Long) = WebEvent(pid, UUID.fromString(site), "/viejo", "desktop", true, null, null, null, Instant.now().minusSeconds(days * 86_400))
+        webEvents.insert(listOf(old(8), old(6), old(1).copy(siteId = UUID.randomUUID())))
+        assertEquals(5, webEvents.totals(pid, null, Instant.EPOCH, Instant.now()).views)
+        retention.prune(webEvents)
+        assertEquals(4, webEvents.totals(pid, null, Instant.EPOCH, Instant.now()).views)
+        web.delete().uri("/api/v1/observability/sites/$site").header("Authorization", "Bearer $user").header("X-Project-Id", project).exchange().expectStatus().isNoContent
+        assertEquals(0, webEvents.totals(pid, null, Instant.EPOCH, Instant.now()).views)
+        send("https://example.com", body).expectStatus().isUnauthorized
         plans.remove(tenant)
     }
 }
