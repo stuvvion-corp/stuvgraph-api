@@ -45,6 +45,12 @@ import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
 import org.stuvvion.stuvgraph.entitlements.application.CachedEntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.application.EntitlementSource
 import org.stuvvion.stuvgraph.entitlements.application.PlanLimits
+import org.stuvvion.stuvgraph.observability.adapter.input.scheduler.ObservabilityScheduler
+import org.stuvvion.stuvgraph.observability.adapter.input.web.RequestLogFilter
+import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcRequestLogRepository
+import org.stuvvion.stuvgraph.observability.application.ObservabilityService
+import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
+import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.EmbeddingIndexHandler
 import org.stuvvion.stuvgraph.outbox.adapter.input.scheduler.StuvgraphSchedulers
 import org.stuvvion.stuvgraph.outbox.adapter.output.persistence.R2dbcOutboxRepository
@@ -195,6 +201,13 @@ class WiringConfig {
         @Value("\${stuvgraph.webhooks.allow-private-targets:false}") allowPrivate: Boolean,
     ) = WebhookService(webhooks, deliveries, cipher, dispatcher, limits, allowInternalTargets = allowPrivate)
     @Bean fun webhookScheduler(dispatcher: WebhookDispatcher) = WebhookScheduler(dispatcher)
+
+    // ---- Observabilidad: peticiones hechas con clave API
+    @Bean fun requestLogRepository(db: DatabaseClient): RequestLogRepository = R2dbcRequestLogRepository(db)
+    @Bean fun requestLogBuffer(logs: RequestLogRepository) = RequestLogBuffer(logs)
+    @Bean fun requestLogFilter(buffer: RequestLogBuffer, clock: Clock) = RequestLogFilter(buffer, clock)
+    @Bean fun observabilityService(logs: RequestLogRepository, gate: EntitlementsGate, clock: Clock) = ObservabilityService(logs, gate, clock)
+    @Bean fun observabilityScheduler(buffer: RequestLogBuffer, service: ObservabilityService) = ObservabilityScheduler(buffer, service)
 
     // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
     @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()

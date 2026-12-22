@@ -13,6 +13,8 @@ data class OrgEntitlements(
     val apiKeysMax: Long? = null,
     val webhooksMax: Long? = null,
     val localesMax: Long? = null,
+    /** Días de registros de peticiones. null = el valor por defecto de la app. */
+    val logRetentionDays: Long? = null,
 ) {
     fun hasModule(name: String) = active && ("*" in modules || name in modules)
 

@@ -91,6 +91,7 @@ class ManagementEntitlementSource(
                 apiKeysMax = int("cms.api_keys.max"),
                 webhooksMax = int("cms.webhooks.max"),
                 localesMax = int("cms.locales.max"),
+                logRetentionDays = int("observability.log_retention_days"),
             )
         }
     }

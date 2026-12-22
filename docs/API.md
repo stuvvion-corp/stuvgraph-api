@@ -76,6 +76,18 @@ Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR
 Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/json, mp4/webm, audio mpeg/ogg/wav. SVG se descarga como adjunto (no se ejecuta en el navegador). Tamaño máximo `MEDIA_MAX_BYTES` (50 MB por defecto). Las subidas sin completar se borran tras 1 día.
 Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.
 
+## Observabilidad
+
+Habilidad `observability:read` (roles `OWNER`/`ADMIN`). Se registran las peticiones hechas con clave API, no las del panel. Nunca se guardan cuerpos, cadena de consulta ni IP. La retención es la del plan (`observability.log_retention_days`; 90 días si no la define) y pedir un periodo mayor responde `402`. Cada respuesta lleva `X-Request-Id`.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/observability/overview?period=1h\|24h\|7d\|30d` | Totales, periodo anterior, serie temporal, rutas y claves con más tráfico |
+| GET | `/observability/logs?period=&status=5xx\|404&method=&route=&q=&beforeId=&limit=` | Peticiones, de más nueva a más antigua; `meta.nextBeforeId` para la página siguiente |
+| GET | `/observability/logs/{id}` | Una petición |
+
+GraphQL responde `200` aunque una operación falle, así que esos errores no cuentan como `5xx`.
+
 ## GraphQL `/graphql`
 Esquema en `src/main/resources/graphql/schema.graphqls` (cada campo con su descripción). Misma lógica, permisos y visibilidad que REST.
 
