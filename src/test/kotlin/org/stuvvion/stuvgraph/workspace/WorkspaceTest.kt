@@ -14,6 +14,7 @@ import org.stuvvion.stuvgraph.shared.domain.ConflictException
 import org.stuvvion.stuvgraph.shared.domain.ForbiddenOperationException
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.support.MutableClock
+import org.stuvvion.stuvgraph.support.NoLimits
 import org.stuvvion.stuvgraph.workspace.application.ApiKeyAdminRepository
 import org.stuvvion.stuvgraph.workspace.application.ProjectAdminRepository
 import org.stuvvion.stuvgraph.workspace.application.WorkspaceService
@@ -52,7 +53,7 @@ class WorkspaceTest {
 
     @Test fun `owners create projects with normalized slug and validated locales, editors cannot`() = runBlocking<Unit> {
         val projects = Projects(clock)
-        val service = WorkspaceService(projects, Keys(), clock)
+        val service = WorkspaceService(projects, Keys(), NoLimits, clock)
         val org = UUID.randomUUID()
         val owner = PanelUser("u1", org, "OWNER")
         val p = service.createProject(owner, "Sitio Público Ñandú", null, "es", listOf("en", "es-MX"))
@@ -68,7 +69,7 @@ class WorkspaceTest {
 
     @Test fun `api keys are shown once, stored hashed, managed only by panel admins`() = runBlocking<Unit> {
         val keys = Keys()
-        val service = WorkspaceService(Projects(clock), keys, clock)
+        val service = WorkspaceService(Projects(clock), keys, NoLimits, clock)
         val project = UUID.randomUUID()
         val admin = ProjectContext(project, UUID.randomUUID(), "user:u1", setOf("*"))
         val created = service.createApiKey(admin, "Sitio", "live", listOf("entries:read", "content-types:read"), null)

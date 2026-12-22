@@ -7,7 +7,7 @@ Monolito modular reactivo con módulos hexagonales (`domain` puro → `applicati
 | `access` | Resuelve un `ProjectContext` desde la credencial: clave `cms_*` (hash SHA-256, caducidad, revocación, entorno `test` de solo lectura) o JWT de Management (`org_id`, `role`) + `X-Project-Id` de su organización. |
 | `content` | Motor de esquema (`FieldType`: 19 tipos, incluidos `REFERENCE`, `COMPONENT`, `DYNAMIC_ZONE`), entradas multi-idioma, versiones inmutables, restauración, flujo editorial (`DRAFT → IN_REVIEW → SCHEDULED/PUBLISHED → ARCHIVED`), publicación programada, REST y GraphQL. |
 | `ai` | Generación, reescritura, traducción, SEO, alt text, propuesta de tipos de contenido, búsqueda semántica y relacionados. Ver [IA.md](IA.md). |
-| `entitlements` | Plan de la organización (Management, caché con TTL y fail-closed), límites de entradas/tipos, reporte de uso idempotente. |
+| `entitlements` | Plan de la organización (Management, caché con TTL y fail-closed), límites de entradas, tipos, proyectos, claves API, webhooks e idiomas, reporte de uso idempotente. |
 | `outbox` | Eventos de contenido con entrega al menos una vez (`FOR UPDATE SKIP LOCKED`, reintentos con backoff): re-indexación de embeddings; webhooks en fase 3. |
 
 ## Reglas que no se rompen

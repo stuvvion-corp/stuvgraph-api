@@ -22,6 +22,7 @@ import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 import org.stuvvion.stuvgraph.shared.domain.UpstreamUnavailableException
 import org.stuvvion.stuvgraph.support.MutableClock
+import org.stuvvion.stuvgraph.support.NoLimits
 import org.stuvvion.stuvgraph.webhooks.application.DeliveryRepository
 import org.stuvvion.stuvgraph.webhooks.application.PendingDelivery
 import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
@@ -89,7 +90,7 @@ class WebhooksTest {
     private val deliveries = FakeDeliveries()
     private val sender = RecordingSender()
     private val dispatcher = WebhookDispatcher(repo, deliveries, cipher, sender, { JsonCodec.mapper.writeValueAsBytes(it) }, clock)
-    private val service = WebhookService(repo, deliveries, cipher, dispatcher)
+    private val service = WebhookService(repo, deliveries, cipher, dispatcher, NoLimits)
     private val project = UUID.randomUUID()
     private val admin = ProjectContext(project, UUID.randomUUID(), "u", setOf("*"))
 

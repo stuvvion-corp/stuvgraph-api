@@ -2,6 +2,7 @@ package org.stuvvion.stuvgraph.integration
 
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -21,12 +22,14 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
+import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
 import reactor.core.publisher.Mono
 
 /** Flujo del panel con JWT de Management (decodificador de prueba): organización vacía → crear proyecto → claves API. */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@Import(ApiIntegrationTest.FakeBedrock::class, WorkspaceIntegrationTest.FakeJwt::class)
+@Import(ApiIntegrationTest.FakeBedrock::class, WorkspaceIntegrationTest.FakeJwt::class, WorkspaceIntegrationTest.FakePlan::class)
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
@@ -41,6 +44,8 @@ class WorkspaceIntegrationTest {
 
     companion object {
         val pg = PostgreSQLContainer(DockerImageName.parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres")).apply { start() }
+
+        val plans = ConcurrentHashMap<UUID, OrgEntitlements>()
 
         @JvmStatic @DynamicPropertySource
         fun props(r: DynamicPropertyRegistry) {
@@ -57,6 +62,14 @@ class WorkspaceIntegrationTest {
             if (p.size != 4 || p[0] != "test") Mono.error(BadJwtException("bad"))
             else Mono.just(Jwt.withTokenValue(token).header("alg", "none").subject(p[1]).claim("org_id", p[2]).claim("role", p[3])
                 .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build())
+        }
+    }
+
+    /** Plan por organización; sin entrada, ilimitado (como Management desactivado). */
+    @TestConfiguration
+    class FakePlan {
+        @Bean @Primary fun fakeGate() = object : EntitlementsGate {
+            override suspend fun forOrganization(organizationId: UUID) = plans[organizationId] ?: OrgEntitlements.UNLIMITED
         }
     }
 
@@ -110,5 +123,44 @@ class WorkspaceIntegrationTest {
 
         web.delete().uri("/api/v1/api-keys/$keyId").header("Authorization", "Bearer $owner").header("X-Project-Id", projectId).exchange().expectStatus().isNoContent
         get("/api/v1/content-types", token).expectStatus().isUnauthorized
+    }
+
+    @Test
+    fun `plan limits stop new projects, keys, webhooks and locales without touching what exists`() {
+        val limited = UUID.randomUUID()
+        val user = "test|owner-2|$limited|OWNER"
+        fun plan(projects: Long, keys: Long, hooks: Long, locales: Long) {
+            plans[limited] = OrgEntitlements.UNLIMITED.copy(projectsMax = projects, apiKeysMax = keys, webhooksMax = hooks, localesMax = locales)
+        }
+        fun WebTestClient.ResponseSpec.id() =
+            Regex("\"id\":\"([0-9a-f-]{36})\"").find(expectStatus().isCreated.expectBody().returnResult().responseBody!!.decodeToString())!!.groupValues[1]
+        fun WebTestClient.ResponseSpec.blockedBy(key: String) =
+            expectStatus().isEqualTo(402).expectBody().jsonPath("$.code").isEqualTo("plan_required").jsonPath("$.message").value<String> { check(key in it) { it } }
+        fun change(id: String, body: String) = web.patch().uri("/api/v1/projects/$id").header("Authorization", "Bearer $user")
+            .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange()
+
+        plan(projects = 1, keys = 1, hooks = 1, locales = 2)
+        post("/api/v1/projects", user, """{"name":"A","defaultLocale":"es","locales":["en","fr"]}""").blockedBy("cms.locales.max=2")
+        val project = post("/api/v1/projects", user, """{"name":"A","defaultLocale":"es","locales":["en"]}""").id()
+        post("/api/v1/projects", user, """{"name":"B"}""").blockedBy("cms.projects.max=1")
+
+        val key = """{"name":"Web","abilities":["entries:read"]}"""
+        val keyId = post("/api/v1/api-keys", user, key, project).id()
+        post("/api/v1/api-keys", user, key, project).blockedBy("cms.api_keys.max=1")
+        web.delete().uri("/api/v1/api-keys/$keyId").header("Authorization", "Bearer $user").header("X-Project-Id", project).exchange().expectStatus().isNoContent
+        post("/api/v1/api-keys", user, key, project).id() // la revocada libera la plaza
+
+        val hook = """{"name":"H","url":"https://hooks.example.com/x","events":["entry.published"]}"""
+        post("/api/v1/webhooks", user, hook, project).id()
+        post("/api/v1/webhooks", user, hook, project).blockedBy("cms.webhooks.max=1")
+
+        // Bajar de plan: se puede renombrar y quitar idiomas, pero no añadir.
+        plan(projects = 1, keys = 1, hooks = 1, locales = 1)
+        change(project, """{"name":"A2","defaultLocale":"es","locales":["en"]}""").expectStatus().isOk
+        change(project, """{"name":"A2","defaultLocale":"es","locales":["en","fr"]}""").blockedBy("cms.locales.max=1")
+
+        plans[limited] = OrgEntitlements.NONE
+        post("/api/v1/projects", user, """{"name":"C"}""").expectStatus().isEqualTo(402)
+        get("/api/v1/projects", user).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1)
     }
 }

@@ -29,12 +29,21 @@ interface ApiKeyAdminRepository {
     suspend fun revoke(projectId: UUID, id: UUID, at: Instant): Boolean
 }
 
+/** Límites del plan (Management) para proyectos, claves e idiomas. Lanzan `EntitlementException` si no se puede. */
+interface WorkspaceLimits {
+    suspend fun checkCanCreateProject(organizationId: UUID)
+    suspend fun checkCanCreateApiKey(organizationId: UUID)
+    /** [count] idiomas en un mismo proyecto. */
+    suspend fun checkLocales(organizationId: UUID, count: Int)
+}
+
 data class CreatedApiKey(val key: ApiKeyView, val token: String)
 
 /** Proyectos de la organización y claves API: lo que el panel necesita además del contenido. */
 class WorkspaceService(
     private val projects: ProjectAdminRepository,
     private val keys: ApiKeyAdminRepository,
+    private val limits: WorkspaceLimits,
     private val clock: Clock,
 ) {
     private val random = SecureRandom()
@@ -48,13 +57,19 @@ class WorkspaceService(
         val s = WorkspaceRules.slug(slug, n)
         val (d, all) = WorkspaceRules.locales(defaultLocale, locales)
         if (projects.slugTaken(user.organizationId, s)) throw ConflictException("project slug $s already used")
+        limits.checkCanCreateProject(user.organizationId)
+        limits.checkLocales(user.organizationId, all.size)
         return projects.insert(user.organizationId, n, s, d, all)
     }
 
     suspend fun updateProject(user: PanelUser, id: UUID, name: String, defaultLocale: String, locales: List<String>): Project {
         if (!user.canManage) throw ForbiddenOperationException("only owners and admins change projects")
         val (d, all) = WorkspaceRules.locales(defaultLocale, locales)
-        return projects.update(user.organizationId, id, WorkspaceRules.name(name), d, all) ?: throw NotFoundException("project $id")
+        val n = WorkspaceRules.name(name)
+        val current = projects.find(user.organizationId, id) ?: throw NotFoundException("project $id")
+        // Un proyecto que ya supera el límite se puede renombrar o reducir; solo se frena añadir idiomas.
+        if (all.size > current.locales.size) limits.checkLocales(user.organizationId, all.size)
+        return projects.update(user.organizationId, id, n, d, all) ?: throw NotFoundException("project $id")
     }
 
     /** Solo personas (JWT del panel) gestionan claves: una clave `cms_*`, aunque tenga `*`, no puede crear otras. */
@@ -73,9 +88,12 @@ class WorkspaceService(
         requireKeyAdmin(ctx)
         val env = environment.trim().lowercase().takeIf { it == "live" || it == "test" } ?: throw InvalidInputException("invalid environment", mapOf("environment" to "live or test"))
         if (expiresAt != null && !expiresAt.isAfter(clock.instant())) throw InvalidInputException("expiresAt must be in the future", mapOf("expiresAt" to "future"))
+        val keyName = WorkspaceRules.name(name)
+        val granted = WorkspaceRules.abilities(abilities)
+        limits.checkCanCreateApiKey(ctx.organizationId)
         val token = "cms_${env}_" + (1..40).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
         check(ApiKeyHasher.looksValid(token))
-        val view = keys.insert(ctx.projectId, WorkspaceRules.name(name), env, token.take(16), ApiKeyHasher.hash(token), WorkspaceRules.abilities(abilities), expiresAt)
+        val view = keys.insert(ctx.projectId, keyName, env, token.take(16), ApiKeyHasher.hash(token), granted, expiresAt)
         return CreatedApiKey(view, token)
     }
 
