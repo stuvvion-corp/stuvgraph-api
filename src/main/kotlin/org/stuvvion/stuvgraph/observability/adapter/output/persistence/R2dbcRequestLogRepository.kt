@@ -110,7 +110,7 @@ class R2dbcRequestLogRepository(private val db: DatabaseClient) : RequestLogRepo
     override suspend fun find(projectId: UUID, from: Instant, id: Long): RequestLogView? =
         db.sql("$view AND l.id = :id").bind("p", projectId).bind("f", ts(from)).bind("id", id).map { r, _ -> map(r) }.one().awaitSingleOrNull()
 
-    override suspend fun organizationsWithLogs(): List<UUID> =
+    override suspend fun organizationsWithData(): List<UUID> =
         db.sql("SELECT DISTINCT organization_id FROM projects p WHERE EXISTS (SELECT 1 FROM api_request_logs l WHERE l.project_id = p.id)")
             .map { r, _ -> r.get("organization_id", UUID::class.java)!! }.all().collectList().awaitSingle()
 

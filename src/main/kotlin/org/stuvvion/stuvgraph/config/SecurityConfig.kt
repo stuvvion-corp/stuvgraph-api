@@ -48,6 +48,7 @@ import reactor.core.publisher.Mono
  * Cadenas independientes:
  *  - rutas /api y /graphql → `Authorization: Bearer <cms_*|JWT de Management>`; no hay lecturas anónimas.
  *  - rutas públicas de medios (/api/v1/public/media/…) → sin credencial, solo GET (redirección a S3 de archivos listos; id = UUID aleatorio).
+ *  - /api/v1/public/observability/… → sin credencial: el script del sitio del cliente y la recepción de sus eventos.
  *  - /actuator/prometheus → basic (scraper).
  *  - resto → solo /actuator/health; todo lo demás denegado.
  */
@@ -75,6 +76,16 @@ class SecurityConfig {
         http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("/api/v1/public/media/**"))
             .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
             .authorizeExchange { it.pathMatchers(HttpMethod.GET, "/api/v1/public/media/**").permitAll().anyExchange().denyAll() }.build()
+
+    /** La llaman los navegadores de los visitantes desde cualquier dominio; `WebAnalyticsService` comprueba la clave del sitio y el origen. */
+    @Bean @Order(0)
+    fun publicObservabilityChain(http: ServerHttpSecurity): SecurityWebFilterChain =
+        http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("$PUBLIC_OBSERVABILITY/**"))
+            .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .authorizeExchange {
+                it.pathMatchers(HttpMethod.GET, "$PUBLIC_OBSERVABILITY/sdk.js").permitAll()
+                    .pathMatchers(HttpMethod.POST, "$PUBLIC_OBSERVABILITY/events").permitAll().anyExchange().denyAll()
+            }.build()
 
     @Bean @Order(1)
     fun apiChain(
@@ -158,6 +169,8 @@ class SecurityConfig {
         // La cabecera `alg` decide el verificador: nunca se prueba una firma HS256 contra las claves RSA ni al revés.
         return ReactiveJwtDecoder { token -> if (isHmac(token)) studio.decode(token) else management.decode(token) }
     }
+
+    private companion object { const val PUBLIC_OBSERVABILITY = "/api/v1/public/observability" }
 
     private fun isHmac(token: String): Boolean = runCatching {
         val header = String(java.util.Base64.getUrlDecoder().decode(token.substringBefore('.')))

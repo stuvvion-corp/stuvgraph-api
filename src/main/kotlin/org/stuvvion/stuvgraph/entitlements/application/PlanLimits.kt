@@ -6,6 +6,7 @@ import org.springframework.r2dbc.core.DatabaseClient
 import org.stuvvion.stuvgraph.content.application.port.ContentLimits
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
+import org.stuvvion.stuvgraph.observability.application.SiteLimits
 import org.stuvvion.stuvgraph.shared.domain.EntitlementException
 import org.stuvvion.stuvgraph.webhooks.application.WebhookLimits
 import org.stuvvion.stuvgraph.workspace.application.WorkspaceLimits
@@ -14,7 +15,7 @@ import org.stuvvion.stuvgraph.workspace.application.WorkspaceLimits
  * Límites del plan al crear. Se cuentan por ORGANIZACIÓN (todos sus proyectos), como en el CMS original; los idiomas, por
  * proyecto. Solo frenan altas: lo que ya existe por encima del límite sigue funcionando.
  */
-class PlanLimits(private val gate: EntitlementsGate, private val db: DatabaseClient) : ContentLimits, WorkspaceLimits, WebhookLimits {
+class PlanLimits(private val gate: EntitlementsGate, private val db: DatabaseClient) : ContentLimits, WorkspaceLimits, WebhookLimits, SiteLimits {
 
     override suspend fun checkCanCreateEntry(projectId: UUID, organizationId: UUID) =
         checkCount(organizationId, "cms.entries.max", "entries x JOIN projects p ON p.id = x.project_id", "x.deleted_at IS NULL") { it.entriesMax }
@@ -34,6 +35,9 @@ class PlanLimits(private val gate: EntitlementsGate, private val db: DatabaseCli
 
     override suspend fun checkCanCreateWebhook(organizationId: UUID) =
         checkCount(organizationId, "cms.webhooks.max", "webhooks x JOIN projects p ON p.id = x.project_id") { it.webhooksMax }
+
+    override suspend fun checkCanCreateSite(organizationId: UUID) =
+        checkCount(organizationId, "observability.projects.max", "observability_sites x JOIN projects p ON p.id = x.project_id") { it.sitesMax }
 
     override suspend fun checkLocales(organizationId: UUID, count: Int) {
         val max = activePlan(organizationId).localesMax ?: return
