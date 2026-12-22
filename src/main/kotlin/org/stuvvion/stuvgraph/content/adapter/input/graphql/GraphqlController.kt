@@ -39,6 +39,9 @@ data class EntryView(val entry: Entry, val locale: String, val defaultLocale: St
     val status get() = entry.status
     val values get() = entry.valuesFor(locale, defaultLocale)
     val seo get() = entry.seo
+    val title get() = (values["title"] ?: values["name"])?.toString()
+    val seoMeta get() = entry.seo?.let(::SeoView)
+    val availableLocales get() = entry.data.filterValues { it.isNotEmpty() }.keys.sorted()
     val version get() = entry.version
     val publishAt get() = entry.publishAt?.toString()
     val publishedAt get() = entry.publishedAt?.toString()
@@ -54,6 +57,10 @@ data class ContentTypeView(val t: ContentType) {
     val kind get() = t.kind
     val fields: Any get() = JsonCodec.mapper.convertValue(t.fields, object : TypeReference<List<Map<String, Any?>>>() {})
     val active get() = t.active
+    val slug get() = (t.meta["group"] as? Map<*, *>)?.get("slug")?.toString() ?: t.apiId
+    val meta get() = t.meta
+    val sortOrder get() = t.sortOrder
+    val fieldDefinitions get() = t.fields.map { FieldView(it, t) }
     val createdAt get() = t.createdAt.toString()
     val updatedAt get() = t.updatedAt.toString()
 }

@@ -18,6 +18,7 @@ import org.stuvvion.stuvgraph.importer.domain.LegacyJson
 import org.stuvvion.stuvgraph.importer.domain.LegacyLegal
 import org.stuvvion.stuvgraph.importer.domain.LegacyMedia
 import org.stuvvion.stuvgraph.importer.domain.LegacySection
+import org.stuvvion.stuvgraph.importer.domain.LegacySetting
 import org.stuvvion.stuvgraph.importer.domain.LegacySnapshot
 import org.stuvvion.stuvgraph.importer.domain.LegacyTeam
 import org.stuvvion.stuvgraph.importer.domain.LegacyValue
@@ -55,7 +56,8 @@ class JdbcLegacySource(private val url: String, private val user: String, privat
         val fallbackTeam = teamRows.firstOrNull()?.let { long(it["id"]) } ?: 0L
         fun team(r: Map<String, Any?>) = (r["team_id"] as? Number)?.toLong() ?: fallbackTeam
 
-        val settings = rows("settings").filter { it["group"] == "localization" }.groupBy { team(it) }
+        val settingRows = rows("settings")
+        val settings = settingRows.filter { it["group"] == "localization" }.groupBy { team(it) }
         val teams = teamRows.map { r ->
             val id = long(r["id"])
             val s = settings[id].orEmpty().associate { (it["key"] as String) to json(it["value"]) }
@@ -70,7 +72,8 @@ class JdbcLegacySource(private val url: String, private val user: String, privat
         }
         val fields = rows("cpt_definitions").map { r ->
             LegacyField(long(r["id"]), long(r["cpt_id"]), str(r["label"]), str(r["name"]), str(r["type"]), bool(r["required"], false),
-                bool(r["translatable"], false), int(r["order"]), (r["parent_id"] as? Number)?.toLong(), r["instructions"] as String?)
+                bool(r["translatable"], false), int(r["order"]), (r["parent_id"] as? Number)?.toLong(), r["instructions"] as String?,
+                json(r["options"]), json(r["settings"]), r["default_value"]?.toString())
         }
         val sections = rows("content_sections").map { r ->
             LegacySection(long(r["id"]), long(r["cpt_id"]), owner(str(r["sectionable_type"]), long(r["sectionable_id"])), int(r["order"]), (r["cpt_entry_id"] as? Number)?.toLong())
@@ -114,7 +117,8 @@ class JdbcLegacySource(private val url: String, private val user: String, privat
             LegacyMedia(long(r["id"]), team(r), str(r["file_name"]), r["name"] as String?, r["mime_type"] as String?, long(r["size"]), str(r["disk"]),
                 folderPath((r["folder_id"] as? Number)?.toLong()), (props?.get("alt") ?: props?.get("alt_text"))?.toString(), time(r["created_at"]))
         }
-        return LegacySnapshot(teams, groups, fields, sections, values, documents, cptEntries, legals, categories, apiKeys, webhooks, media)
+        val allSettings = settingRows.map { LegacySetting(team(it), str(it["group"]), str(it["key"]), json(it["value"])) }
+        return LegacySnapshot(teams, groups, fields, sections, values, documents, cptEntries, legals, categories, apiKeys, webhooks, media, allSettings)
     }
 
     private fun hasColumn(c: Connection, table: String, column: String) =

@@ -5,7 +5,7 @@ El servicio PHP sigue en producción hasta el corte de la fase 3. El corte es ca
 | Fase | Contenido | Estado |
 |---|---|---|
 | 0 Base | Build, esquema Flyway, seguridad (JWT + `cms_*`), plan de Management, health, CI, imagen | Hecho en este repo |
-| 1 Contenido + APIs | Motor de esquema (19 tipos, relaciones, componentes, zonas dinámicas), i18n, versiones, programación, flujo editorial, REST, GraphQL con mutaciones | Hecho (núcleo) y capa de compatibilidad de lectura con las rutas JSON:API del PHP (`posts`, `pages`, `cpt-entries`, `legals`, `categories`). Falta: `cpts`/`settings`/`media-*` y GraphQL de Lighthouse, tokens de preview, límite RPS por proyecto (Redis) |
+| 1 Contenido + APIs | Motor de esquema (19 tipos, relaciones, componentes, zonas dinámicas), i18n, versiones, programación, flujo editorial, REST, GraphQL con mutaciones | Hecho (núcleo) y capa de compatibilidad de lectura con las rutas JSON:API del PHP (`posts`, `pages`, `cpt-entries`, `legals`, `categories`). GraphQL con las consultas y campos del PHP (equivalencias en [API.md](API.md)). Falta: tokens de preview, límite RPS por proyecto (Redis) |
 | 2 IA | Generar, reescribir, traducir, SEO, alt text, modelo de contenido, embeddings, búsqueda semántica, cuota y reporte de uso | Hecho. Falta: MCP y agentes en lote, Guardrails |
 | 3 Medios, webhooks, importación | S3 con URLs prefirmadas, entrega de webhooks firmados desde el outbox, importador idempotente desde la BD Laravel | Webhooks: hecho (V2). Medios: hecho (V3, S3 privado con URLs prefirmadas). Importador: hecho |
 | 4 Panel y extras | Panel React como SPA, edición visual, SEO y observabilidad, retirar el contenedor PHP | Pendiente |
@@ -18,7 +18,8 @@ Se puede repetir hasta el corte; el PHP sigue siendo la fuente de verdad. No dis
 | Laravel | StuvGraph 2 |
 |---|---|
 | `teams` (+ `settings` de idioma) | `projects` (organización = `teams.management_organization_id`; idiomas = activos + los que aparezcan en el contenido) |
-| `cpts` + `cpt_definitions` | un componente `<slug>Section` por grupo; cada repetidor, un componente `<slug><Campo>Item` repetible |
+| `cpts` + `cpt_definitions` | un componente `<slug>Section` por grupo; cada repetidor, un componente `<slug><Campo>Item` repetible. Control, opciones, ajustes, valor por defecto, obligatorio y traducible quedan en `meta.fields` |
+| `settings` | sección de ajustes del proyecto con el mismo nombre (`site` → `general`); solo claves que falten y nunca credenciales |
 | `posts`, `pages` | colecciones `post`, `page`: `title` y `content` por idioma, `sections` (zona dinámica por idioma), `seo` |
 | `cpt_entries` (de grupos standalone o con entradas) | colección `<slug>` con `title` y `sections` |
 | `content_sections` + `content_section_values` | bloques de `sections`, mismo contenido que `toStructuredData` del PHP en cada idioma |
@@ -29,7 +30,11 @@ Se puede repetir hasta el corte; el PHP sigue siendo la fuente de verdad. No dis
 
 Tipos de campo: `text`, `textarea`, `colorpicker`, `datepicker` → TEXT · `richtext` → RICH_TEXT · `number` → NUMBER ·
 `repeater` → COMPONENT repetible · `checkbox`, `select`, `image`, `file`, `relation` y cualquier otro → JSON (valor idéntico al PHP).
-No se migra: enlaces de sección a una entrada (`content_sections.cpt_entry_id`, aparece como aviso), `settings` distintos de idioma, usuarios.
+No se migra: enlaces de sección a una entrada (`content_sections.cpt_entry_id`, aparece como aviso), credenciales de `settings` (aviso con el nombre, se vuelven a escribir en Studio), usuarios (Management), observabilidad y analítica SEO.
+
+**Si ya se edita contenido en Studio, usa siempre `IMPORT_ONLY_MISSING=true`.** Una importación normal vuelve a escribir cada entrada con lo que tenga el PHP y
+deshace lo editado en Studio. Con `IMPORT_ONLY_MISSING=true` solo crea lo que no exista (respeta también lo borrado en Studio) y completa los metadatos de
+campos y ajustes que falten sin cambiar los que haya.
 
 Ejecución (contenedor de un solo uso con la misma imagen): `STUVGRAPH_IMPORT_ENABLED=true`, `LEGACY_DB_PASSWORD` (usuario
 `stuvgraph_app` de la BD `stuvgraph`), `storage/app` del PHP montado en `/legacy-storage` en solo lectura. `IMPORT_DRY_RUN=true`

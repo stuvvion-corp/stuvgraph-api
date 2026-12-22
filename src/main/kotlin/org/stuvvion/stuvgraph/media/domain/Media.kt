@@ -52,6 +52,13 @@ object MediaPolicy {
         return clean.take(150)
     }
 
+    /** `logo.png` o una conversión suya (`conversions/logo-large.webp`), como las escribía el PHP. */
+    fun matchesLegacyPath(fileName: String, path: String): Boolean {
+        val asked = runCatching { fileName(path) }.getOrNull() ?: return false
+        if (asked == fileName) return true
+        return "/conversions/" in "/${path.trimStart('/')}" && asked.startsWith(fileName.substringBeforeLast('.') + "-")
+    }
+
     fun folder(raw: String?): String {
         if (raw.isNullOrBlank()) return "/"
         val parts = raw.split('/').map { it.trim() }.filter { it.isNotEmpty() }

@@ -6,6 +6,7 @@ import org.stuvvion.stuvgraph.content.domain.ContentKind
 import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.content.domain.FieldDefinition
 import org.stuvvion.stuvgraph.content.domain.FieldType
+import org.stuvvion.stuvgraph.studio.domain.SettingsPolicy
 
 // ---- Filas del CMS Laravel (base `stuvgraph`), ya leídas y decodificadas -----------------------------------------
 
@@ -21,6 +22,7 @@ data class LegacyGroup(
 data class LegacyField(
     val id: Long, val groupId: Long, val label: String, val name: String, val type: String,
     val required: Boolean, val translatable: Boolean, val order: Int, val parentId: Long?, val instructions: String?,
+    val options: Any? = null, val settings: Any? = null, val defaultValue: String? = null,
 )
 
 /** `content_sections` (polimórfica: `ownerRef` = "posts:1", "pages:2", "cpt_entries:3"). */
@@ -50,6 +52,9 @@ data class LegacyWebhook(val id: Long, val teamId: Long, val name: String, val e
 
 data class LegacyMedia(val id: Long, val teamId: Long, val fileName: String, val name: String?, val mimeType: String?, val size: Long, val disk: String, val folder: String, val alt: String?, val createdAt: Instant?)
 
+/** Fila de `settings` ya decodificada (grupo, clave, valor). */
+data class LegacySetting(val teamId: Long, val group: String, val key: String, val value: Any?)
+
 data class LegacySnapshot(
     val teams: List<LegacyTeam>,
     val groups: List<LegacyGroup>,
@@ -63,6 +68,7 @@ data class LegacySnapshot(
     val apiKeys: List<LegacyApiKey>,
     val webhooks: List<LegacyWebhook>,
     val media: List<LegacyMedia>,
+    val settings: List<LegacySetting> = emptyList(),
 )
 
 // ---- Resultado del mapeo -------------------------------------------------------------------------------------------
@@ -87,6 +93,25 @@ data class EntryDraft(
  * lo que hace la importación idempotente (se puede repetir hasta el corte).
  */
 object LegacyMapping {
+    /** `settings` del PHP → secciones del panel. Devuelve también lo que se omite (solo nombres, nunca valores). */
+    fun settings(rows: List<LegacySetting>): Pair<Map<String, Map<String, Any?>>, List<String>> {
+        val out = linkedMapOf<String, LinkedHashMap<String, Any?>>()
+        val skipped = mutableListOf<String>()
+        for (s in rows) {
+            val section = if (s.group == "site") "general" else s.group
+            if (section !in SettingsPolicy.SECTIONS || SettingsPolicy.isSecret(s.key)) { skipped += "${s.group}.${s.key}"; continue }
+            val clean = withoutSecrets(s.value) ?: continue
+            out.getOrPut(section) { linkedMapOf() }[s.key] = clean
+        }
+        return out to skipped
+    }
+
+    private fun withoutSecrets(v: Any?): Any? = when (v) {
+        is Map<*, *> -> v.filterKeys { !SettingsPolicy.isSecret(it.toString()) }.mapValues { withoutSecrets(it.value) }
+        is List<*> -> v.map(::withoutSecrets)
+        else -> v
+    }
+
     val RESERVED = setOf("post", "page", "legal", "category")
     private val API_ID = Regex("^[a-z][a-zA-Z0-9]{0,63}$")
     private val FIELD = Regex("^[a-z][a-zA-Z0-9_]{0,63}$")

@@ -40,9 +40,11 @@ class FakeStorage(override val configured: Boolean = true) : MediaStorage {
 
 class FakeAssets : AssetRepository {
     val items = mutableMapOf<UUID, Asset>()
+    val legacy = mutableMapOf<Long, UUID>()
     override suspend fun insert(projectId: UUID, asset: NewAsset) = Asset(asset.id, projectId, AssetStatus.PENDING, asset.fileName, asset.mimeType, asset.size,
         asset.storageKey, asset.folder, asset.title, emptyMap(), asset.createdBy, Instant.EPOCH, Instant.EPOCH).also { items[it.id] = it }
     override suspend fun find(projectId: UUID, id: UUID) = items[id]?.takeIf { it.projectId == projectId }
+    override suspend fun findReadyByLegacyId(legacyId: Long): Asset? = legacy[legacyId]?.let { findReady(it) }
     override suspend fun findReady(id: UUID) = items[id]?.takeIf { it.status == AssetStatus.READY }
     override suspend fun markReady(projectId: UUID, id: UUID, size: Long) = find(projectId, id)?.copy(status = AssetStatus.READY, size = size)?.also { items[id] = it }
     override suspend fun update(projectId: UUID, id: UUID, folder: String, title: String?, alt: Map<String, String>) =
@@ -117,6 +119,17 @@ class MediaTest {
         assertFailsWith<UpstreamUnavailableException> {
             MediaService(assets, FakeStorage(configured = false), outbox, clock, 10).startUpload(editor, "a.png", "image/png", 1, null, null)
         }
+    }
+
+    @Test fun `old storage urls of the PHP CMS resolve only with the right file name`() = runBlocking<Unit> {
+        val t = service.startUpload(editor, "logo.png", "image/png", 10, null, null)
+        assets.legacy[7] = t.asset.id
+        assertFailsWith<NotFoundException> { service.publicLegacyDownload(7, "/logo.png") }
+        storage.objects[t.asset.storageKey] = StoredObject(10, "image/png")
+        service.completeUpload(editor, t.asset.id)
+        listOf("/logo.png", "/conversions/logo-large.webp").forEach { assertTrue(service.publicLegacyDownload(7, it).toString().contains(t.asset.storageKey)) }
+        listOf("/", "/otro.png", "/logo-large.webp", "/conversions/otro-large.webp").forEach { p -> assertFailsWith<NotFoundException>(p) { service.publicLegacyDownload(7, p) } }
+        assertFailsWith<NotFoundException> { service.publicLegacyDownload(8, "/logo.png") }
     }
 
     @Test fun `stale pending uploads are purged`() = runBlocking<Unit> {

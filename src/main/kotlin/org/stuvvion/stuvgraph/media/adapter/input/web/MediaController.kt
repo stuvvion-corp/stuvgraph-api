@@ -4,6 +4,7 @@ import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Positive
 import jakarta.validation.constraints.Size
+import java.net.URI
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -99,9 +100,16 @@ class MediaController(private val media: MediaService, @Value("\${stuvgraph.medi
 @RestController
 @RequestMapping("/api/v1/public/media")
 class PublicMediaController(private val media: MediaService) {
+    /** Compatibilidad: `/storage/{id}/{archivo}` del CMS Laravel (incluidas sus conversiones) → archivo importado. */
+    @GetMapping("/legacy/{legacyId}/{*path}")
+    suspend fun legacy(@PathVariable legacyId: Long, @PathVariable path: String): ResponseEntity<Void> =
+        redirect(media.publicLegacyDownload(legacyId, path))
+
     @GetMapping("/{id}", "/{id}/{fileName}")
-    suspend fun file(@PathVariable id: UUID): ResponseEntity<Void> =
-        ResponseEntity.status(HttpStatus.FOUND).location(media.publicDownload(id))
+    suspend fun file(@PathVariable id: UUID): ResponseEntity<Void> = redirect(media.publicDownload(id))
+
+    private fun redirect(to: URI): ResponseEntity<Void> =
+        ResponseEntity.status(HttpStatus.FOUND).location(to)
             .cacheControl(CacheControl.maxAge(Duration.ofMinutes(50)).cachePublic()).build()
 }
 

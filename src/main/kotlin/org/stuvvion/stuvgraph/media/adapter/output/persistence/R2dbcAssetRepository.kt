@@ -53,6 +53,9 @@ class R2dbcAssetRepository(private val db: DatabaseClient) : AssetRepository {
     override suspend fun findReady(id: UUID): Asset? =
         db.sql("SELECT $cols FROM assets WHERE id = :id AND status = 'READY'").bind("id", id).map { r, _ -> map(r) }.one().awaitSingleOrNull()
 
+    override suspend fun findReadyByLegacyId(legacyId: Long): Asset? =
+        db.sql("SELECT $cols FROM assets WHERE legacy_id = :l AND status = 'READY' LIMIT 2").bind("l", legacyId).map { r, _ -> map(r) }.all().collectList().awaitSingle().singleOrNull()
+
     override suspend fun markReady(projectId: UUID, id: UUID, size: Long): Asset? =
         db.sql("UPDATE assets SET status = 'READY', size_bytes = :s, updated_at = now() WHERE project_id = :p AND id = :id RETURNING $cols")
             .bind("s", size).bind("p", projectId).bind("id", id).map { r, _ -> map(r) }.one().awaitSingleOrNull()

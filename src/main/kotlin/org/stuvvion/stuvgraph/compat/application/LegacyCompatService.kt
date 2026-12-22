@@ -161,6 +161,8 @@ class LegacyCompatService(
         val values = items.associate { it.id to it.valuesFor(c.locale, c.defaultLocale) }
         val mediaIds = values.values.flatMap { v -> mediaRefs(v["sections"]) }.toSet()
         val assets = if (mediaIds.isEmpty()) emptyMap() else index.assetsByLegacyIds(c.ctx.projectId, mediaIds)
+        val parents = if (resource != Resource.CATEGORIES) emptyMap() else
+            index.refsByIds(c.ctx.projectId, values.values.mapNotNull { v -> (v["parent"] as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() } }.distinct())
         return items.map { e ->
             val v = values.getValue(e.id)
             val attrs = linkedMapOf<String, Any?>()
@@ -185,6 +187,10 @@ class LegacyCompatService(
             val doc = linkedMapOf<String, Any?>("type" to resource.path, "id" to idOf(e, refs), "attributes" to attrs)
             if (resource == Resource.CPT_ENTRIES) c.types[e.contentTypeApiId]?.cptId?.let { cpt ->
                 doc["relationships"] = mapOf("cpts" to mapOf("data" to mapOf("type" to "cpts", "id" to cpt.toString())))
+            }
+            if (resource == Resource.CATEGORIES) {
+                val parent = (v["parent"] as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                doc["relationships"] = mapOf("parent" to mapOf("data" to parent?.let { mapOf("type" to "categories", "id" to (parents[it]?.substringAfter(':') ?: it.toString())) }))
             }
             doc["links"] = mapOf("self" to self(resource, e, refs))
             doc

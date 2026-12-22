@@ -37,11 +37,12 @@ class ImporterConfig {
         @Value("\${stuvgraph.import.include-media:true}") includeMedia: Boolean,
         @Value("\${stuvgraph.import.default-organization-id:}") defaultOrg: String,
         @Value("\${stuvgraph.import.team-ids:}") teamIds: String,
+        @Value("\${stuvgraph.import.only-missing:false}") onlyMissing: Boolean,
         @Value("\${stuvgraph.import.report-file:}") reportFile: String,
     ) = ImportRunner(
         importer,
         ImportOptions(dryRun, defaultOrg.takeIf { it.isNotBlank() }?.let(UUID::fromString), includeMedia,
-            teamIds.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()),
+            teamIds.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet(), onlyMissing),
         reportFile, context,
     )
 

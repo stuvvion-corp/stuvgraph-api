@@ -77,7 +77,24 @@ Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/js
 Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.
 
 ## GraphQL `/graphql`
-Esquema en `src/main/resources/graphql/schema.graphqls`. Consultas: `contentLocales`, `contentTypes`, `contentType`, `entries`, `entry`, `entryVersions`, `semanticSearch`; `Entry.references(field)` y `Entry.related`. Mutaciones de contenido (`createEntry`, `updateEntry`, `publishEntry`, `setEntryStatus`, `restoreEntryVersion`, `deleteEntry`, `createContentType`, `updateContentType`) y de IA (`aiGenerate`, `aiGenerateEntry`, `aiRewrite`, `aiTranslate`, `aiSeo`, `aiProposeContentType`). Profundidad ≤ 12, complejidad ≤ 200, introspección desactivada en producción (`GRAPHQL_INTROSPECTION=false`). Los errores llevan `extensions.code` igual que REST.
+Esquema en `src/main/resources/graphql/schema.graphqls` (cada campo con su descripción). Misma lógica, permisos y visibilidad que REST.
+
+| Área | Consultas | Mutaciones |
+|---|---|---|
+| Contenido | `entries`, `entry`, `entryVersions`, `semanticSearch`, `contentLocales` | `createEntry`, `updateEntry`, `publishEntry`, `setEntryStatus`, `restoreEntryVersion`, `deleteEntry` |
+| Contenido con nombre propio | `posts`, `post`, `pages`, `page`, `legals`, `legal`, `categories`, `category` (con `parent` y `children`) | las de entradas |
+| Tipos y grupos de campos | `contentTypes`, `contentType` (`fieldDefinitions` tipadas con `subFields`, `options`, `instructions`…) | `createContentType`, `updateContentType`, `deleteContentType`, `bootstrapContentTypes` |
+| Medios | `media`, `mediaItem`, `mediaFolders` | `startMediaUpload`, `completeMediaUpload`, `updateMedia`, `deleteMedia` |
+| Panel | `settings`, `session`, `projects`, `apiKeys`, `webhooks`, `webhook`, `webhookEvents`, `webhookDeliveries`, `backups`, `insights`, `seoChecks`, `seoCheck`, `aiCredits` | `updateSettings`, `createProject`, `updateProject`, `revokeApiKey`, `createWebhook`, `updateWebhook`, `rotateWebhookSecret`, `testWebhook`, `deleteWebhook`, `runBackup`, `deleteBackup`, `detectInsights` |
+| IA | | `aiGenerate`, `aiGenerateEntry`, `aiRewrite`, `aiTranslate`, `aiSeo`, `aiProposeContentType` |
+
+`Entry` añade a `values` lo que el CMS PHP daba tipado: `title`, `seoMeta`, `availableLocales`, `type` y `sections { order component group { … } data media { field row url mimeType alt } }`.
+Solo por REST: crear claves API, descargar copias, IA en streaming y texto alternativo de imágenes.
+Profundidad ≤ 12, complejidad ≤ 200, introspección desactivada en producción (`GRAPHQL_INTROSPECTION=false`). Los errores llevan `extensions.code` igual que REST.
+
+## Esquema de grupos de campos
+`GET /schema` devuelve los grupos de campos activos (`locales`, `default_locale`, `groups[].fields[]` con `sub_fields`), como el PHP. `GET /schema?format=typescript`
+genera las interfaces de los bloques de `values.sections`, discriminados por `__component`.
 
 ## Compatibilidad con el CMS PHP (solo lectura)
 Para que los sitios actuales no cambien nada en el corte, el servicio responde las rutas JSON:API del CMS Laravel
@@ -89,7 +106,7 @@ sobre el contenido importado, con la misma clave API (`Authorization: Bearer cms
 | `GET /api/v1/pages[/{id}]` | igual sin `publishedAt` | igual |
 | `GET /api/v1/cpt-entries[/{id}]` | `title`, `slug`, `status`, `sections` + relación `cpts` | `filter[id]`, `filter[slug]`, `filter[status]`, `filter[cptId]` |
 | `GET /api/v1/legals[/{id}]` | `title`, `slug`, `content`, `isEnabled` | `filter[id]` |
-| `GET /api/v1/categories[/{id}]` | `name`, `slug`, `description`, `position`, `isEnabled` | `filter[id]`, `filter[slug]` |
+| `GET /api/v1/categories[/{id}]` | `name`, `slug`, `description`, `position`, `isEnabled` + relación `parent` | `filter[id]`, `filter[slug]` |
 
 - `id` es el id numérico del PHP (o el UUID para contenido creado después). `sections` mantiene `cpt_id`, `group_slug`,
   `group_title`, `order` y `data` con los nombres de campo originales; las imágenes importadas apuntan a `/api/v1/public/media/…`.
@@ -98,7 +115,17 @@ sobre el contenido importado, con la misma clave API (`Authorization: Bearer cms
   `meta.page` y `links` como laravel-json-api. Sin `page`, devuelve todo (hasta 1000).
 - Visibilidad: sin `drafts:read` solo se ve lo publicado. Diferencia deliberada: `cpt-entries` también se filtra (el PHP mostraba borradores).
 - Fechas con el formato de Carbon (`2026-01-01T10:00:00.000000Z`), `Content-Type: application/vnd.api+json`.
-- Pendiente: `cpts`, `cpt-definitions`, `settings`, `media-*`, `users` y GraphQL de Lighthouse siguen en el PHP.
+- Archivos: `GET /public/media/legacy/{id}/{archivo}` (público) resuelve las URLs `/storage/{id}/…` del PHP, también las de sus conversiones; exige el nombre correcto.
+- Las demás rutas del PHP no se replican con su forma antigua; su equivalente es:
+
+| PHP | StuvGraph 2 |
+|---|---|
+| `cpts`, `cpt-definitions` | `GET /content-types`, `GET /schema` · GraphQL `contentTypes { fieldDefinitions }` |
+| `settings` | `GET /settings` · GraphQL `settings` |
+| `media-folders`, `media-libraries` | `GET /media`, `GET /media/folders` · GraphQL `media`, `mediaFolders` |
+| `webhooks/docs` | `GET /webhooks/events` · GraphQL `webhookEvents` |
+| `users`, `teams`, roles, permisos, invitaciones, plugins | Management (identidad y organizaciones) · GraphQL `session`, `projects` |
+| Observabilidad, analítica SEO y Search Console | sin equivalente; no forman parte de la API de contenido |
 
 ## Studio: entrada desde Manager (SSO)
 
@@ -112,5 +139,6 @@ JWT de panel (`Authorization: Bearer` + `X-Project-Id`). CORS admite `X-Correlat
 ## Documentación pública
 
 - REST: OpenAPI y Swagger UI se publican solo si `API_DOCS_ENABLED=true` (producción: `true` en `graph-api`, ver compose de infra).
+  Con `API_PUBLIC_BASE_URL` (por defecto, `MEDIA_PUBLIC_BASE_URL`) las rutas se publican como `/v2/{recurso}`. Cada operación nueva necesita título en `OpenApiConfig.SUMMARIES` (lo comprueba una prueba).
 - GraphQL: la introspección se controla con `GRAPHQL_INTROSPECTION`. Producción la mantiene en `false`; no habilitarla sin revisar el riesgo de exposición del esquema.
 - El portal de desarrolladores (`stuvvion.com/{lang}/docs/rest|graphql`) enlaza a estas fuentes; la clave de API no se documenta en público.

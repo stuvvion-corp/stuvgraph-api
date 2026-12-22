@@ -9,6 +9,7 @@ import org.stuvvion.stuvgraph.importer.domain.LegacyApiKey
 import org.stuvvion.stuvgraph.importer.domain.LegacyMapping
 import org.stuvvion.stuvgraph.importer.domain.LegacyMedia
 import org.stuvvion.stuvgraph.importer.domain.LegacyPlanner
+import org.stuvvion.stuvgraph.importer.domain.LegacySetting
 import org.stuvvion.stuvgraph.importer.domain.LegacySnapshot
 import org.stuvvion.stuvgraph.importer.domain.LegacyTeam
 import org.stuvvion.stuvgraph.importer.domain.LegacyWebhook
@@ -35,8 +36,18 @@ interface MediaUploader {
 data class ExistingAsset(val id: UUID, val size: Long, val ready: Boolean)
 data class ImportedAsset(val id: UUID, val legacyId: Long, val fileName: String, val mimeType: String, val size: Long, val storageKey: String, val folder: String, val title: String?, val alt: Map<String, String>)
 
+data class ExistingRows(
+    val projectId: UUID, val types: Map<String, UUID>, val entries: Map<String, UUID>, val apiKeyHashes: Set<String>, val webhooks: Set<Long>,
+)
+
 /** Escrituras idempotentes en StuvGraph 2 (todas por clave heredada). */
 interface ImportSink {
+    /** Lo que ya existe del proyecto, para el modo «solo lo que falta». Null = el equipo aún no se importó. */
+    suspend fun existing(team: LegacyTeam): ExistingRows?
+    /** Completa los metadatos de editor que falten en un tipo ya importado, sin cambiar los que tenga. */
+    suspend fun fillTypeMeta(projectId: UUID, type: TypeDraft)
+    /** Añade a una sección de ajustes las claves que aún no existan (nunca sobrescribe). */
+    suspend fun fillSettings(projectId: UUID, section: String, values: Map<String, Any?>)
     suspend fun upsertProject(team: LegacyTeam, organizationId: UUID): UUID
     suspend fun upsertType(projectId: UUID, type: TypeDraft): UUID
     suspend fun upsertEntry(projectId: UUID, typeId: UUID, entry: EntryDraft): UUID
@@ -64,7 +75,11 @@ data class ImportReport(val dryRun: Boolean, val teams: List<TeamReport>) {
     val ok: Boolean get() = teams.all { t -> t.skipped == null && t.source.all { (k, v) -> (t.imported[k] ?: 0) >= v } }
 }
 
-data class ImportOptions(val dryRun: Boolean = false, val defaultOrganizationId: UUID? = null, val includeMedia: Boolean = true, val teamIds: Set<Long> = emptySet())
+data class ImportOptions(
+    val dryRun: Boolean = false, val defaultOrganizationId: UUID? = null, val includeMedia: Boolean = true, val teamIds: Set<Long> = emptySet(),
+    /** Crea solo lo que no exista: nada de lo editado en el panel nuevo se sobrescribe. */
+    val onlyMissing: Boolean = false,
+)
 
 /**
  * Importa el CMS Laravel en StuvGraph 2. Idempotente: se puede repetir (cada fila se busca por su id heredado),
@@ -99,18 +114,23 @@ class LegacyImporter(
             if (org == null) { r.skipped = "el equipo no está vinculado a una organización de Management (teams.management_organization_id)"; continue }
             if (options.dryRun) continue
 
-            val projectId = sink.upsertProject(team.copy(locales = plan.locales), org); r.projectId = projectId
-            val typeIds = plan.types.associate { it.apiId to sink.upsertType(projectId, it) }
+            val have = if (options.onlyMissing) sink.existing(team) else null
+            val projectId = have?.projectId ?: sink.upsertProject(team.copy(locales = plan.locales), org); r.projectId = projectId
+            val typeIds = plan.types.associate { t ->
+                t.apiId to (have?.types?.get(t.apiId)?.also { sink.fillTypeMeta(projectId, t) } ?: sink.upsertType(projectId, t))
+            }
             r.imported["contentTypes"] = typeIds.size
 
             val entryIds = hashMapOf<String, UUID>()
             for (e in plan.entries) {
+                have?.entries?.get(e.legacyRef)?.let { entryIds[e.legacyRef] = it }
+                if (e.legacyRef in entryIds) continue
                 val id = runCatching { sink.upsertEntry(projectId, typeIds.getValue(e.typeApiId), e) }
                     .getOrElse { ex -> r.warnings += "${e.legacyRef}: no se pudo escribir (${ex.message?.take(200)})"; null } ?: continue
                 entryIds[e.legacyRef] = id
                 sink.requestIndex(projectId, id)
             }
-            for (e in plan.entries) for ((field, targetRef) in e.pendingReferences) {
+            for (e in plan.entries.filter { have?.entries?.containsKey(it.legacyRef) != true }) for ((field, targetRef) in e.pendingReferences) {
                 val target = entryIds[targetRef]
                 if (target == null) r.warnings += "${e.legacyRef}: referencia $field → $targetRef no encontrada"
                 else entryIds[e.legacyRef]?.let { sink.setReference(projectId, it, team.defaultLocale, field, target) }
@@ -122,11 +142,13 @@ class LegacyImporter(
                 val (abilities, dropped) = LegacyMapping.abilities(key.abilities)
                 if (dropped.isNotEmpty()) r.warnings += "api_keys:${key.id} (${key.name}): permisos sin equivalente descartados: ${dropped.joinToString()}"
                 if (abilities.isEmpty()) { r.warnings += "api_keys:${key.id} (${key.name}): sin permisos de contenido — no se importa"; continue }
+                if (have != null && key.tokenHash.lowercase() in have.apiKeyHashes) { k++; continue }
                 if (sink.upsertApiKey(projectId, key, abilities)) k++ else r.warnings += "api_keys:${key.id}: el token ya existe en otro proyecto — omitida"
             }
             r.imported["apiKeys"] = k
 
             for (h in hooks) {
+                if (have != null && h.id in have.webhooks) continue
                 val (events, dropped) = LegacyMapping.webhookEvents(h.events, WebhookEvents.CATALOG)
                 if (dropped.isNotEmpty()) r.warnings += "webhooks:${h.id} (${h.name}): eventos sin equivalente: ${dropped.joinToString()}"
                 var active = h.active
@@ -142,9 +164,17 @@ class LegacyImporter(
             r.imported["webhooks"] = hooks.size
 
             r.imported["media"] = importMedia(projectId, media, r, team.defaultLocale)
+            importSettings(projectId, snap.settings.filter { it.teamId == team.id }, r)
             r.target = sink.counts(projectId)
         }
         return ImportReport(options.dryRun, reports)
+    }
+
+    /** Ajustes no secretos del equipo, solo claves que aún no existan. Las credenciales se vuelven a escribir en el panel. */
+    private suspend fun importSettings(projectId: UUID, settings: List<LegacySetting>, r: TeamReport) {
+        val (sections, skipped) = LegacyMapping.settings(settings)
+        for ((section, values) in sections) sink.fillSettings(projectId, section, values)
+        if (skipped.isNotEmpty()) r.warnings += "settings: no se importan (credenciales o grupos sin equivalente): ${skipped.joinToString()}"
     }
 
     private suspend fun importMedia(projectId: UUID, media: List<LegacyMedia>, r: TeamReport, locale: String): Int {

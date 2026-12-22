@@ -1,12 +1,14 @@
 package org.stuvvion.stuvgraph.importer.adapter.output.persistence
 
 import io.r2dbc.postgresql.codec.Json
+import io.r2dbc.spi.Row
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import org.springframework.r2dbc.core.DatabaseClient
 import org.stuvvion.stuvgraph.importer.application.ExistingAsset
+import org.stuvvion.stuvgraph.importer.application.ExistingRows
 import org.stuvvion.stuvgraph.importer.application.ImportSink
 import org.stuvvion.stuvgraph.importer.application.ImportedAsset
 import org.stuvvion.stuvgraph.importer.domain.EntryDraft
@@ -25,6 +27,37 @@ class R2dbcImportSink(private val db: DatabaseClient) : ImportSink {
         if (value == null) bindNull(name, type) else bind(name, value)
 
     private suspend fun DatabaseClient.GenericExecuteSpec.id(): UUID? = map { r, _ -> r.get("id", UUID::class.java)!! }.one().awaitSingleOrNull()
+
+    override suspend fun existing(team: LegacyTeam): ExistingRows? {
+        val project = db.sql("SELECT id FROM projects WHERE legacy_team_id = :t").bind("t", team.id).id() ?: return null
+        suspend fun <T : Any> rows(sql: String, map: (Row) -> T): List<T> = db.sql(sql).bind("p", project).map { r, _ -> map(r) }.all().collectList().awaitSingle()
+        return ExistingRows(
+            project,
+            rows("SELECT api_id, id FROM content_types WHERE project_id = :p") { it.get("api_id", String::class.java)!! to it.get("id", UUID::class.java)!! }.toMap(),
+            // Incluye las borradas en el panel nuevo: borrar allí también es una decisión del editor.
+            rows("SELECT legacy_ref, id FROM entries WHERE project_id = :p AND legacy_ref IS NOT NULL") { it.get("legacy_ref", String::class.java)!! to it.get("id", UUID::class.java)!! }.toMap(),
+            rows("SELECT token_hash FROM api_keys WHERE project_id = :p") { it.get("token_hash", String::class.java)!! }.toSet(),
+            rows("SELECT legacy_id FROM webhooks WHERE project_id = :p AND legacy_id IS NOT NULL") { (it.get("legacy_id") as Number).toLong() }.toSet(),
+        )
+    }
+
+    override suspend fun fillTypeMeta(projectId: UUID, type: TypeDraft) {
+        db.sql(
+            """UPDATE content_types t SET legacy = coalesce(t.legacy, :lg), meta = (CAST(:m AS jsonb) || t.meta) || CASE WHEN CAST(:m AS jsonb)->'fields' IS NOT NULL THEN jsonb_build_object('fields', (
+                 SELECT coalesce(jsonb_object_agg(k, coalesce(CAST(:m AS jsonb)->'fields'->k, '{}') || jsonb_strip_nulls(coalesce(t.meta->'fields'->k, '{}'))), '{}')
+                 FROM (SELECT jsonb_object_keys(CAST(:m AS jsonb)->'fields') UNION SELECT jsonb_object_keys(coalesce(t.meta->'fields', '{}'))) AS keys(k)
+               )) ELSE '{}'::jsonb END
+               WHERE project_id = :p AND api_id = :a""",
+        ).bind("p", projectId).bind("a", type.apiId).bind("m", JsonCodec.write(type.meta))
+            .bindN("lg", type.legacy?.let(JsonCodec::write), Json::class.java).fetch().rowsUpdated().awaitSingle()
+    }
+
+    override suspend fun fillSettings(projectId: UUID, section: String, values: Map<String, Any?>) {
+        db.sql(
+            """INSERT INTO project_settings (project_id, section, data, updated_by) VALUES (:p, :s, :d, :a)
+               ON CONFLICT (project_id, section) DO UPDATE SET data = EXCLUDED.data || project_settings.data, updated_at = now()""",
+        ).bind("p", projectId).bind("s", section).bind("d", JsonCodec.write(values)).bind("a", ACTOR).fetch().rowsUpdated().awaitSingle()
+    }
 
     override suspend fun upsertProject(team: LegacyTeam, organizationId: UUID): UUID {
         val locales = team.locales.toTypedArray()
