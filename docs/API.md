@@ -87,6 +87,16 @@ Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>`
 Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
 Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
 
+## Lectura pública `/api/v1/public/content/{projectId}`
+Lo publicado de los tipos con `publicRead` se lee **sin clave API**, desde cualquier origen. Se activa por tipo: `PUT /content-types/{apiId}` con `publicRead: true` (o en el panel, Settings › API › Public content). Por defecto ningún tipo es público, y uno que no lo es responde 404.
+
+| Método | Ruta | Parámetros |
+|---|---|---|
+| GET | `/{type}` | `locale`, `filter[slug]`, `sort` (por defecto `-publishedAt`), `page[number]`, `page[size]` |
+| GET | `/{type}/{idOrSlug}` | `locale` |
+
+El idioma va en la URL, no en cabeceras, para que cualquier CDN pueda guardar la respuesta. `Cache-Control: public, max-age=60, stale-while-revalidate=3600` y `ETag` (`If-None-Match` responde 304). Un cambio tarda como mucho 75 s en verse, más lo que tarde el CDN que se ponga delante. No devuelve borradores, autores ni versiones anteriores.
+
 ## Medios `/api/v1/media`
 Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR y superiores: todas; VIEWER: lectura). Los archivos van directo a un bucket S3 privado; la API no transporta bytes.
 

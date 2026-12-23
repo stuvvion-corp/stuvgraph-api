@@ -61,6 +61,8 @@ data class ContentType(
     /** Metadatos del editor (p. ej. grupo de campos: dónde se usa, icono, widget de cada campo). No afectan a la validación. */
     val meta: Map<String, Any?> = emptyMap(),
     val sortOrder: Int = 0,
+    /** Lo publicado de este tipo se puede leer sin credencial (`/api/v1/public/content`). */
+    val publicRead: Boolean = false,
 ) {
     fun field(name: String): FieldDefinition? = fields.firstOrNull { it.name == name }
 

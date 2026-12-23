@@ -58,9 +58,9 @@ class FakeTypes(private val clock: Clock) : ContentTypeRepository {
     override suspend fun findById(projectId: UUID, id: UUID) = items.firstOrNull { it.projectId == projectId && it.id == id }
     override suspend fun insert(projectId: UUID, apiId: String, name: String, description: String?, kind: ContentKind, fields: List<FieldDefinition>, meta: Map<String, Any?>, sortOrder: Int) =
         ContentType(UUID.randomUUID(), projectId, apiId, name, description, kind, fields, true, clock.instant(), clock.instant(), meta, sortOrder).also { items += it }
-    override suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int): ContentType {
+    override suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int, publicRead: Boolean): ContentType {
         val i = items.indexOfFirst { it.id == id && it.projectId == projectId }
-        return items[i].copy(meta = meta, active = active, sortOrder = sortOrder).also { items[i] = it }
+        return items[i].copy(meta = meta, active = active, sortOrder = sortOrder, publicRead = publicRead).also { items[i] = it }
     }
     override suspend fun delete(projectId: UUID, id: UUID) = items.removeIf { it.id == id && it.projectId == projectId }
     var entryCounter: (UUID) -> Long = { 0L }

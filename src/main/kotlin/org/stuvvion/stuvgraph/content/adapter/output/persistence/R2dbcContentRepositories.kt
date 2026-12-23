@@ -37,7 +37,7 @@ private fun DatabaseClient.GenericExecuteSpec.bindN(name: String, value: Any?, t
     if (value == null) bindNull(name, type) else bind(name, value)
 
 class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRepository {
-    private val select = "SELECT id, project_id, api_id, name, description, kind, fields, is_active, created_at, updated_at, meta, sort_order FROM content_types"
+    private val select = "SELECT id, project_id, api_id, name, description, kind, fields, is_active, created_at, updated_at, meta, sort_order, public_read FROM content_types"
 
     private fun map(r: Row) = ContentType(
         id = r.get("id", UUID::class.java)!!,
@@ -52,6 +52,7 @@ class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRe
         updatedAt = r.instant("updated_at")!!,
         meta = JsonCodec.read(r.get("meta", Json::class.java), MAP).orEmpty(),
         sortOrder = r.get("sort_order", Integer::class.java)?.toInt() ?: 0,
+        publicRead = r.get("public_read", java.lang.Boolean::class.java)?.booleanValue() ?: false,
     )
 
     override suspend fun list(projectId: UUID) =
@@ -69,9 +70,9 @@ class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRe
             .bind("k", kind.name).bind("f", JsonCodec.write(fields)).bind("m", JsonCodec.write(meta)).bind("o", sortOrder)
             .map { r, _ -> map(r) }.one().awaitSingle()
 
-    override suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int): ContentType =
-        db.sql("UPDATE content_types SET meta = :m, is_active = :a, sort_order = :o, updated_at = now() WHERE project_id = :p AND id = :id RETURNING *")
-            .bind("m", JsonCodec.write(meta)).bind("a", active).bind("o", sortOrder).bind("p", projectId).bind("id", id)
+    override suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int, publicRead: Boolean): ContentType =
+        db.sql("UPDATE content_types SET meta = :m, is_active = :a, sort_order = :o, public_read = :pr, updated_at = now() WHERE project_id = :p AND id = :id RETURNING *")
+            .bind("m", JsonCodec.write(meta)).bind("a", active).bind("o", sortOrder).bind("pr", publicRead).bind("p", projectId).bind("id", id)
             .map { r, _ -> map(r) }.one().awaitSingle()
 
     override suspend fun delete(projectId: UUID, id: UUID): Boolean =

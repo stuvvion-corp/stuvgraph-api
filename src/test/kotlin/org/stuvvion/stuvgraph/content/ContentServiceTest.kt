@@ -10,6 +10,7 @@ import org.stuvvion.stuvgraph.access.domain.Abilities
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
 import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
+import org.stuvvion.stuvgraph.content.application.TypeSettingsCommand
 import org.stuvvion.stuvgraph.content.domain.ContentKind
 import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.content.domain.FieldDefinition
@@ -100,5 +101,27 @@ class ContentServiceTest {
         assertFailsWith<InvalidInputException> { w.content.createEntry(w.ctx(), "post", SaveEntryCommand("No Valido", null, mapOf("title" to "y"), null)) }
         assertFailsWith<NotFoundException> { w.content.createEntry(w.ctx(), "missing", SaveEntryCommand(null, null, emptyMap(), null)) }
         assertEquals(UUID::class, w.content.listTypes(w.ctx()).first().id::class)
+    }
+
+    @Test fun `public delivery needs an opted in type and only shows published entries`() = runTest {
+        val w = World()
+        val type = w.content.createType(w.ctx(), post)
+        val project = w.projects.find(w.ctx().projectId)!!
+        val e = w.content.createEntry(w.ctx(), "post", SaveEntryCommand("hola", null, mapOf("title" to "Hola"), null))
+        w.content.publish(w.ctx(), e.id, null)
+        w.content.createEntry(w.ctx(), "post", SaveEntryCommand("borrador", null, mapOf("title" to "Borrador"), null))
+        assertFailsWith<NotFoundException> { w.content.getPublic(project, "post", "hola") }
+
+        w.content.updateType(w.ctx(), "post", type.name, null, type.fields, TypeSettingsCommand(null, null, null, publicRead = true))
+        assertEquals(e.id, w.content.getPublic(project, "post", "hola").id)
+        assertFailsWith<NotFoundException> { w.content.getPublic(project, "post", "borrador") }
+        val all = ListEntriesCommand(null, null, null, null, 1, 25)
+        assertEquals(1, w.content.listPublic(project, "post", all).total)
+        assertEquals(0, w.content.listPublic(project, "post", all.copy(status = EntryStatus.DRAFT)).total)
+
+        w.content.updateType(w.ctx(), "post", "Otro nombre", null, type.fields, TypeSettingsCommand(null, null, null))
+        assertEquals(1, w.content.listPublic(project, "post", all).total) // guardar otros cambios no lo apaga
+        w.content.updateType(w.ctx(), "post", type.name, null, type.fields, TypeSettingsCommand(null, null, null, publicRead = false))
+        assertFailsWith<NotFoundException> { w.content.listPublic(project, "post", all) }
     }
 }

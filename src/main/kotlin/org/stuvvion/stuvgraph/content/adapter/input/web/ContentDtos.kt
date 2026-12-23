@@ -18,7 +18,7 @@ data class Resource<A>(val type: String, val id: String, val attributes: A)
 data class ContentTypeAttributes(
     val apiId: String, val name: String, val description: String?, val kind: ContentKind,
     val fields: List<FieldDefinition>, val active: Boolean, val createdAt: Instant, val updatedAt: Instant,
-    val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0,
+    val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0, val publicRead: Boolean = false,
 )
 
 data class EntryAttributes(
@@ -44,6 +44,8 @@ data class UpdateContentTypeRequest(
     val meta: Map<String, Any?>? = null,
     val active: Boolean? = null,
     val sortOrder: Int? = null,
+    /** Permite leer lo publicado de este tipo sin clave API en `/public/content`. */
+    val publicRead: Boolean? = null,
 )
 
 data class SaveEntryRequest(
@@ -59,7 +61,7 @@ data class PreviewRequest(@field:Size(max = 10) val locale: String? = null)
 data class StatusRequest(val status: EntryStatus)
 
 object ContentMapper {
-    fun type(t: ContentType) = Resource("content-types", t.apiId, ContentTypeAttributes(t.apiId, t.name, t.description, t.kind, t.fields, t.active, t.createdAt, t.updatedAt, t.meta, t.sortOrder))
+    fun type(t: ContentType) = Resource("content-types", t.apiId, ContentTypeAttributes(t.apiId, t.name, t.description, t.kind, t.fields, t.active, t.createdAt, t.updatedAt, t.meta, t.sortOrder, t.publicRead))
 
     fun entry(e: Entry, locale: String, defaultLocale: String) = Resource(
         e.contentTypeApiId, e.id.toString(),

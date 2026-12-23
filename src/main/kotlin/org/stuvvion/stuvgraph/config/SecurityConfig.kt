@@ -79,6 +79,18 @@ class SecurityConfig {
             .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
             .authorizeExchange { it.pathMatchers(HttpMethod.GET, "/api/v1/public/media/**").permitAll().anyExchange().denyAll() }.build()
 
+    /** Contenido publicado de los tipos con `publicRead`. Sin cookies ni credenciales: se puede leer desde cualquier origen. */
+    @Bean @Order(0)
+    fun publicContentChain(http: ServerHttpSecurity): SecurityWebFilterChain {
+        val cors = CorsConfiguration().apply { allowedOrigins = listOf("*"); allowedMethods = listOf("GET"); allowedHeaders = listOf("If-None-Match"); maxAge = 86_400 }
+        val source = UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", cors) }
+        return http.securityMatcher(ServerWebExchangeMatchers.pathMatchers("/api/v1/public/content/**"))
+            .csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .cors { it.configurationSource(source) }
+            .headers { h -> h.cache { it.disable() } } // las cabeceras de caché las pone el controlador
+            .authorizeExchange { it.pathMatchers(HttpMethod.GET, "/api/v1/public/content/**").permitAll().anyExchange().denyAll() }.build()
+    }
+
     /** La llaman los navegadores de los visitantes desde cualquier dominio; `WebAnalyticsService` comprueba la clave del sitio y el origen. */
     @Bean @Order(0)
     fun publicObservabilityChain(http: ServerHttpSecurity): SecurityWebFilterChain =
