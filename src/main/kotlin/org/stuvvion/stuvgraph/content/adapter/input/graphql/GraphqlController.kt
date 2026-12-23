@@ -47,6 +47,7 @@ data class EntryView(val entry: Entry, val locale: String, val defaultLocale: St
     val version get() = entry.version
     val publishAt get() = entry.publishAt?.toString()
     val publishedAt get() = entry.publishedAt?.toString()
+    val pendingChanges get() = entry.hasPendingChanges
     val createdAt get() = entry.createdAt.toString()
     val updatedAt get() = entry.updatedAt.toString()
 }
@@ -172,10 +173,10 @@ class GraphqlController(
     @MutationMapping
     suspend fun updateEntry(
         auth: Authentication, @Argument type: String, @Argument id: String, @Argument values: Any?, @Argument slug: String?,
-        @Argument seo: Any?, @Argument locale: String?, @Argument version: Int?,
+        @Argument seo: Any?, @Argument locale: String?, @Argument version: Int?, @Argument pending: Boolean?,
     ): EntryView {
         val p = project(auth); val l = locale ?: p.defaultLocale
-        val e = content.updateEntry(auth.projectContext(), type, uuid(id), SaveEntryCommand(slug, l, obj(values, "values"), seo?.let { obj(it, "seo") }, version))
+        val e = content.updateEntry(auth.projectContext(), type, uuid(id), SaveEntryCommand(slug, l, obj(values, "values"), seo?.let { obj(it, "seo") }, version, pending ?: false))
         return EntryView(e, l, p.defaultLocale)
     }
 

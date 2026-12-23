@@ -30,7 +30,18 @@ import org.springframework.r2dbc.core.DatabaseClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
+import org.springframework.transaction.reactive.TransactionalOperator
+import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssuer
+import org.stuvvion.stuvgraph.access.application.SsoIdentity
 import org.stuvvion.stuvgraph.access.domain.ApiKeyHasher
+import org.stuvvion.stuvgraph.access.domain.ProjectContext
+import org.stuvvion.stuvgraph.content.application.ContentService
+import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
+import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
+import org.stuvvion.stuvgraph.content.domain.EntryStatus
+import org.stuvvion.stuvgraph.content.domain.FieldDefinition
+import org.stuvvion.stuvgraph.content.domain.FieldType
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.ReactiveUnitOfWork
 import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
 import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
@@ -87,6 +98,10 @@ class ApiIntegrationTest {
     @Autowired lateinit var db: DatabaseClient
     @Autowired lateinit var relay: OutboxRelay
     @Autowired lateinit var webhookDispatcher: WebhookDispatcher
+
+    @Autowired lateinit var tokens: HmacStudioTokenIssuer
+    @Autowired lateinit var content: ContentService
+    @Autowired lateinit var tx: TransactionalOperator
 
     private lateinit var web: WebTestClient
     private val adminKey = "cms_live_" + "A".repeat(40)
@@ -347,5 +362,67 @@ class ApiIntegrationTest {
         web.get().uri(url).header("If-None-Match", etag).exchange().expectStatus().isNotModified
         web.get().uri("/api/v1/public/content/$project/notice?locale=fr").exchange().expectStatus().isEqualTo(422)
         web.post().uri(url).exchange().expectStatus().is4xxClientError
+    }
+
+    @Test fun `editorial flow over REST - pending changes, approvals, releases and comments`() {
+        val org = UUID.randomUUID()
+        val project = runBlocking { insertProject(org, "redaccion") }
+        val reader = "cms_live_" + "F".repeat(40)
+        runBlocking { insertKey(project, reader, arrayOf("entries:read", "content-types:read")) }
+        fun person(name: String, role: String) = tokens.issue(SsoIdentity(UUID.randomUUID(), "$name@example.test", name, role, org, "org", "Org")).token
+        val owner = person("Olga", "OWNER"); val editor = person("Edu", "EDITOR")
+        fun post(path: String, who: String, body: Any = emptyMap<String, Any>()) = json("/api/v1$path", who, body)
+        fun WebTestClient.ResponseSpec.data() = expectStatus().is2xxSuccessful.expectBody(Map::class.java).returnResult().responseBody!!["data"]
+        fun create(slug: String) = (post("/entries/news", owner, mapOf("slug" to slug, "values" to mapOf("title" to "original $slug"))).data() as Map<*, *>)["id"] as String
+        fun title(id: String) = web.get().uri("/api/v1/entries/news/$id").key(reader).exchange().expectStatus().isOk.expectBody().jsonPath("$.data.attributes.values.title")
+
+        post("/content-types", owner, mapOf("apiId" to "news", "name" to "Noticias", "fields" to listOf(mapOf("name" to "title", "type" to "TEXT", "required" to true)))).data()
+        val a = create("a"); val b = create("b")
+        post("/entries/news/$a/publish", owner).data()
+
+        // Cambios pendientes: el lector sigue viendo (y encontrando) lo publicado.
+        web.patch().uri("/api/v1/entries/news/$a").key(editor).contentType(MediaType.APPLICATION_JSON).bodyValue(mapOf("values" to mapOf("title" to "embargado"), "pending" to true)).exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data.attributes.pendingChanges").isEqualTo(true).jsonPath("$.data.attributes.status").isEqualTo("PUBLISHED")
+        title(a).isEqualTo("original a")
+        fun found(word: String, who: String) = web.get().uri("/api/v1/entries/news?filter[search]={w}", word).key(who).exchange().expectStatus().isOk.expectBody().jsonPath("$.meta.page.total")
+        found("embargado", reader).isEqualTo(0); found("original", reader).isEqualTo(1); found("embargado", owner).isEqualTo(1)
+
+        // Etapas: solo un administrador las define; después nadie publica sin aprobación.
+        val stages = mapOf("stages" to listOf(mapOf("key" to "legal", "name" to "Legal", "role" to "ADMIN")))
+        web.put().uri("/api/v1/workflow").key(editor).contentType(MediaType.APPLICATION_JSON).bodyValue(stages).exchange().expectStatus().isForbidden
+        web.put().uri("/api/v1/workflow").key(owner).contentType(MediaType.APPLICATION_JSON).bodyValue(stages).exchange().expectStatus().isOk
+        post("/entries/news/$a/publish", owner).expectStatus().isEqualTo(409)
+
+        // Grupo: con una entrada sin aprobar no sale ninguna.
+        val release = (post("/releases", owner, mapOf("name" to "Campaña")).data() as Map<*, *>)["id"] as String
+        post("/releases/$release/entries", editor, mapOf("entryId" to a)).data()
+        post("/releases/$release/entries", editor, mapOf("entryId" to b)).data()
+        post("/releases/$release/publish", owner).expectStatus().isEqualTo(422).expectBody().jsonPath("$.errors['$b']").exists()
+        post("/entries/news/$b/status", editor, mapOf("status" to "IN_REVIEW")).data()
+        for (id in listOf(a, b)) {
+            val progress = web.get().uri("/api/v1/entries/news/$id/approvals").key(editor).exchange().data() as Map<*, *>
+            assertEquals(false, progress["canDecide"])
+            val decision = mapOf("decision" to "APPROVED", "version" to progress["version"])
+            post("/entries/news/$id/approvals", editor, decision).expectStatus().isForbidden
+            post("/entries/news/$id/approvals", owner, decision).expectStatus().isOk.expectBody().jsonPath("$.data.canPublish").isEqualTo(true).jsonPath("$.data.stages[0].approval.by").isEqualTo("Olga")
+        }
+        post("/releases/$release/publish", owner).expectStatus().isOk.expectBody().jsonPath("$.data.status").isEqualTo("PUBLISHED").jsonPath("$.data.entryCount").isEqualTo(2)
+        title(a).isEqualTo("embargado"); title(b).isEqualTo("original b")
+        post("/releases/$release/publish", owner).expectStatus().isEqualTo(409)
+
+        // Comentarios: visibles para el equipo, nunca con una clave de lectura.
+        val comment = (post("/entries/news/$a/comments", editor, mapOf("body" to "Revisar titular", "field" to "title")).data() as Map<*, *>)["id"] as String
+        web.patch().uri("/api/v1/comments/$comment").key(owner).contentType(MediaType.APPLICATION_JSON).bodyValue(mapOf("resolved" to true)).exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data.resolved").isEqualTo(true).jsonPath("$.data.author").isEqualTo("Edu").jsonPath("$.data.mine").isEqualTo(false)
+        web.get().uri("/api/v1/entries/news/$a/comments").key(reader).exchange().expectStatus().isForbidden
+    }
+
+    @Test fun `a unit of work that fails leaves nothing published`() = runBlocking<Unit> {
+        val org = UUID.randomUUID()
+        val ctx = ProjectContext(insertProject(org, "atomico"), org, "test", setOf("*"))
+        content.createType(ctx, CreateTypeCommand("note", "Nota", fields = listOf(FieldDefinition("title", type = FieldType.TEXT))))
+        val e = content.createEntry(ctx, "note", SaveEntryCommand(null, null, mapOf("title" to "x"), null))
+        runCatching { ReactiveUnitOfWork(tx).run<Unit> { content.publish(ctx, e.id, null); error("falla la segunda entrada") } }
+        assertEquals(EntryStatus.DRAFT, content.getEntryById(ctx, e.id).status)
     }
 }

@@ -25,6 +25,8 @@ data class EntryAttributes(
     val contentType: String, val slug: String?, val status: EntryStatus, val locale: String,
     val values: Map<String, Any?>, val seo: Map<String, Any?>?, val version: Int,
     val publishAt: Instant?, val publishedAt: Instant?, val createdAt: Instant, val updatedAt: Instant,
+    /** Hay cambios guardados sin publicar; los lectores siguen viendo la versión publicada. */
+    val pendingChanges: Boolean = false,
 )
 
 data class CreateContentTypeRequest(
@@ -54,6 +56,8 @@ data class SaveEntryRequest(
     val seo: Map<String, Any?>? = null,
     /** Control optimista: la versión que el editor tenía al abrir la entrada. */
     val version: Int? = null,
+    /** Sobre contenido publicado: guarda los cambios sin publicarlos todavía. */
+    val pending: Boolean = false,
 )
 
 data class PublishRequest(val at: Instant? = null)
@@ -65,7 +69,7 @@ object ContentMapper {
 
     fun entry(e: Entry, locale: String, defaultLocale: String) = Resource(
         e.contentTypeApiId, e.id.toString(),
-        EntryAttributes(e.contentTypeApiId, e.slug, e.status, locale, e.valuesFor(locale, defaultLocale), e.seo, e.version, e.publishAt, e.publishedAt, e.createdAt, e.updatedAt),
+        EntryAttributes(e.contentTypeApiId, e.slug, e.status, locale, e.valuesFor(locale, defaultLocale), e.seo, e.version, e.publishAt, e.publishedAt, e.createdAt, e.updatedAt, e.hasPendingChanges),
     )
 
     fun page(p: Page<Entry>, locale: String, defaultLocale: String) = Document(

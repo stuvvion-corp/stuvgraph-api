@@ -28,6 +28,6 @@ class AccessService(
     suspend fun fromManagementUser(subject: String, organizationId: UUID, role: String, requestedProject: UUID?): ProjectContext? {
         val project = if (requestedProject != null) projects.find(requestedProject) else projects.firstOfOrganization(organizationId)
         if (project == null || project.organizationId != organizationId) return null
-        return ProjectContext(project.id, organizationId, "user:$subject", Abilities.forRole(role))
+        return ProjectContext(project.id, organizationId, "user:$subject", Abilities.forRole(role), role = role.uppercase())
     }
 }

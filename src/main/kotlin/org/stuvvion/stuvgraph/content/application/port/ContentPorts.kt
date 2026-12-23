@@ -33,6 +33,8 @@ data class EntryQuery(
     val size: Int = 25,
     /** Entrada en vista previa: entra en el resultado aunque su estado no esté en [statuses]. */
     val alsoEntryId: UUID? = null,
+    /** El lector solo ve lo publicado: el texto se busca en la versión publicada, no en los cambios pendientes. */
+    val liveOnly: Boolean = false,
 )
 
 data class Page<T>(val items: List<T>, val total: Long, val page: Int, val size: Int)
@@ -53,7 +55,7 @@ interface EntryRepository {
     suspend fun findMany(projectId: UUID, ids: Collection<UUID>): List<Entry>
     suspend fun insert(projectId: UUID, entry: NewEntry): Entry
     /** Optimista: falla (null) si `expectedVersion` ya no es la actual. */
-    suspend fun update(projectId: UUID, id: UUID, expectedVersion: Int, slug: String?, status: EntryStatus, data: LocalizedData, seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String): Entry?
+    suspend fun update(projectId: UUID, id: UUID, expectedVersion: Int, slug: String?, status: EntryStatus, data: LocalizedData, seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String, liveVersion: Int? = null): Entry?
     suspend fun softDelete(projectId: UUID, id: UUID): Boolean
     suspend fun snapshot(entry: Entry)
     suspend fun versions(projectId: UUID, id: UUID): List<EntryVersion>
@@ -61,13 +63,28 @@ interface EntryRepository {
     suspend fun replaceReferences(projectId: UUID, entryId: UUID, refs: Map<String, List<UUID>>)
     /** Comprueba que todos los ids existen en el proyecto y pertenecen a alguno de los tipos dados. */
     suspend fun countExisting(projectId: UUID, ids: Collection<UUID>, contentTypeIds: Collection<UUID>): Int
-    /** Entradas SCHEDULED con `publish_at` vencido (todas los proyectos; el planificador las publica). */
+    /** Versiones concretas (entrada → número de versión), para servir lo publicado mientras hay cambios pendientes. */
+    suspend fun versionsOf(projectId: UUID, wanted: Map<UUID, Int>): Map<UUID, EntryVersion>
+    /** Entradas con `publish_at` vencido: programadas, o publicadas con cambios programados (todos los proyectos). */
     suspend fun dueScheduled(now: Instant, limit: Int): List<Entry>
 }
 
 /** Eventos de dominio que salen por el outbox (embeddings, webhooks). */
 interface ContentEvents {
     suspend fun entryChanged(entry: Entry, event: String)
+}
+
+/** Regla previa a publicar (etapas de aprobación). La implementa el módulo editorial. */
+interface PublishGate {
+    /** El proyecto exige aprobación: editar lo publicado deja los cambios pendientes en vez de salir al momento. */
+    suspend fun requiresApproval(projectId: UUID): Boolean
+    /** Falla si a la versión actual de la entrada le falta alguna aprobación. */
+    suspend fun check(entry: Entry)
+
+    object Open : PublishGate {
+        override suspend fun requiresApproval(projectId: UUID) = false
+        override suspend fun check(entry: Entry) = Unit
+    }
 }
 
 /** Límite del plan (Management) para el número de entradas y tipos. */

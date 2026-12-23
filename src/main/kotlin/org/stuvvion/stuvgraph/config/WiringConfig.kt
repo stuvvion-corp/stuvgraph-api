@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.r2dbc.core.DatabaseClient
 import org.springframework.scheduling.annotation.EnableScheduling
+import org.springframework.transaction.reactive.TransactionalOperator
 import org.springframework.web.reactive.function.client.WebClient
 import org.stuvvion.stuvgraph.access.adapter.output.security.HmacPreviewTokens
 import org.stuvvion.stuvgraph.access.application.PreviewTokens
@@ -43,6 +44,15 @@ import org.stuvvion.stuvgraph.access.application.StudioSessionService
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementEntitlementSource
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementUsageReporter
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ServiceTokenProvider
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcCommentRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcReleaseRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcWorkflowRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.ReactiveUnitOfWork
+import org.stuvvion.stuvgraph.editorial.application.ApprovalGate
+import org.stuvvion.stuvgraph.editorial.application.ApprovalService
+import org.stuvvion.stuvgraph.editorial.application.CommentService
+import org.stuvvion.stuvgraph.editorial.application.ReleaseService
+import org.stuvvion.stuvgraph.editorial.application.port.WorkflowRepository
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
 import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
@@ -170,8 +180,15 @@ class WiringConfig {
     @Bean fun entryRepository(db: DatabaseClient): EntryRepository = R2dbcEntryRepository(db)
     @Bean fun outboxRepository(db: DatabaseClient): OutboxRepository = R2dbcOutboxRepository(db)
 
-    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock) =
-        ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock)
+    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock, workflows: WorkflowRepository) =
+        ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock, ApprovalGate(workflows))
+
+    // ---- Trabajo editorial: aprobaciones, publicaciones en grupo y comentarios
+    @Bean fun workflowRepository(db: DatabaseClient): WorkflowRepository = R2dbcWorkflowRepository(db)
+    @Bean fun approvalService(workflows: WorkflowRepository, content: ContentService) = ApprovalService(workflows, content)
+    @Bean fun releaseService(db: DatabaseClient, content: ContentService, projects: ProjectRepository, workflows: WorkflowRepository, tx: TransactionalOperator, clock: Clock) =
+        ReleaseService(R2dbcReleaseRepository(db), content, projects, ApprovalGate(workflows), ReactiveUnitOfWork(tx), clock)
+    @Bean fun commentService(db: DatabaseClient, content: ContentService) = CommentService(R2dbcCommentRepository(db), content)
 
     @Bean fun previewService(content: ContentService, projects: ProjectRepository, tokens: PreviewTokens, settings: SettingsService) =
         PreviewService(content, projects, tokens, { settings.value(it, "general", "preview_url") as? String })
@@ -273,5 +290,5 @@ class WiringConfig {
         MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L, images = VipsImageTransformer())
     @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
-    @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)
+    @Bean fun schedulers(relay: OutboxRelay, content: ContentService, releases: ReleaseService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, releases, ledger, usage)
 }

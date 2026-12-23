@@ -98,8 +98,8 @@ type Mutation {
 
     "Crea una entrada en borrador."
     createEntry(type: String!, values: JSON!, slug: String, seo: JSON, locale: String): Entry!
-    "Guarda los valores de un idioma. `version` evita sobrescribir cambios de otra persona."
-    updateEntry(type: String!, id: ID!, values: JSON!, slug: String, seo: JSON, locale: String, version: Int): Entry!
+    "Guarda los valores de un idioma. `version` evita sobrescribir cambios de otra persona. Con `pending: true` sobre una entrada publicada, los cambios se guardan sin salir."
+    updateEntry(type: String!, id: ID!, values: JSON!, slug: String, seo: JSON, locale: String, version: Int, pending: Boolean): Entry!
     "Publica ahora, o programa la publicación si `at` es una fecha futura."
     publishEntry(id: ID!, at: String): Entry!
     "Crea un enlace de una hora para ver la entrada sin publicarla. El sitio la lee enviando `token` en la cabecera `X-Preview-Token`."
@@ -266,6 +266,8 @@ type Entry {
     version: Int!
     publishAt: String
     publishedAt: String
+    "Hay cambios guardados sin publicar."
+    pendingChanges: Boolean!
     createdAt: String!
     updatedAt: String!
     "Entradas referenciadas por un campo REFERENCE (respeta visibilidad)."

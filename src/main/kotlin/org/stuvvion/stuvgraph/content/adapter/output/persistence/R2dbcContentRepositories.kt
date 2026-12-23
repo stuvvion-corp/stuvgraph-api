@@ -91,7 +91,7 @@ class R2dbcContentTypeRepository(private val db: DatabaseClient) : ContentTypeRe
 }
 
 class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
-    private val columns = "e.id, e.project_id, e.content_type_id, t.api_id, e.slug, e.status, e.data, e.seo, e.version, e.publish_at, e.published_at, e.created_by, e.updated_by, e.created_at, e.updated_at"
+    private val columns = "e.id, e.project_id, e.content_type_id, t.api_id, e.slug, e.status, e.data, e.seo, e.version, e.publish_at, e.published_at, e.created_by, e.updated_by, e.created_at, e.updated_at, e.live_version"
     private val from = "FROM entries e JOIN content_types t ON t.id = e.content_type_id"
 
     private fun map(r: Row) = Entry(
@@ -110,6 +110,7 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
         updatedBy = r.get("updated_by", String::class.java),
         createdAt = r.instant("created_at")!!,
         updatedAt = r.instant("updated_at")!!,
+        liveVersion = r.get("live_version", Integer::class.java)?.toInt(),
     )
 
     override suspend fun find(projectId: UUID, id: UUID) =
@@ -130,7 +131,12 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
         val where = StringBuilder("e.project_id = :p AND e.content_type_id = :t AND e.deleted_at IS NULL")
         if (query.statuses != null) where.append(if (query.alsoEntryId == null) " AND e.status = ANY(:st)" else " AND (e.status = ANY(:st) OR e.id = :also)")
         if (query.slug != null) where.append(" AND e.slug = :slug")
-        if (query.search != null) where.append(" AND to_tsvector('simple', e.data::text) @@ plainto_tsquery('simple', :q)")
+        if (query.search != null) where.append(
+            if (!query.liveOnly) " AND to_tsvector('simple', e.data::text) @@ plainto_tsquery('simple', :q)"
+            else """ AND ((e.live_version IS NULL AND to_tsvector('simple', e.data::text) @@ plainto_tsquery('simple', :q))
+                 OR (e.live_version IS NOT NULL AND EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = e.id AND v.version = e.live_version
+                     AND to_tsvector('simple', v.data::text) @@ plainto_tsquery('simple', :q))))""",
+        )
         val order = when (query.sort) {
             "updatedAt" -> "e.updated_at ASC"; "createdAt" -> "e.created_at ASC"; "-createdAt" -> "e.created_at DESC"
             "publishedAt" -> "e.published_at ASC NULLS LAST"; "-publishedAt" -> "e.published_at DESC NULLS LAST"
@@ -164,15 +170,16 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
 
     override suspend fun update(
         projectId: UUID, id: UUID, expectedVersion: Int, slug: String?, status: EntryStatus, data: LocalizedData,
-        seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String,
+        seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String, liveVersion: Int?,
     ): Entry? {
         val n = db.sql(
-            """UPDATE entries SET slug = :s, status = :st, data = :d, seo = :seo, publish_at = :pa, published_at = :pub,
+            """UPDATE entries SET slug = :s, status = :st, data = :d, seo = :seo, publish_at = :pa, published_at = :pub, live_version = :lv,
                       updated_by = :a, updated_at = now(), version = version + 1
                WHERE project_id = :p AND id = :id AND version = :v AND deleted_at IS NULL""",
         ).bindN("s", slug, String::class.java).bind("st", status.name).bind("d", JsonCodec.write(data))
             .bindN("seo", seo?.let(JsonCodec::write), Json::class.java)
             .bindN("pa", ts(publishAt), OffsetDateTime::class.java).bindN("pub", ts(publishedAt), OffsetDateTime::class.java)
+            .bindN("lv", liveVersion, Integer::class.java)
             .bind("a", actor).bind("p", projectId).bind("id", id).bind("v", expectedVersion)
             .fetch().awaitRowsUpdated()
         return if (n == 1L) find(projectId, id) else null
@@ -208,6 +215,16 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
         db.sql("SELECT version, status, data, seo, author, created_at FROM entry_versions WHERE project_id = :p AND entry_id = :e AND version = :v")
             .bind("p", projectId).bind("e", id).bind("v", version).map { r, _ -> mapVersion(r) }.one().awaitSingleOrNull()
 
+    override suspend fun versionsOf(projectId: UUID, wanted: Map<UUID, Int>): Map<UUID, EntryVersion> {
+        if (wanted.isEmpty()) return emptyMap()
+        val (ids, versions) = wanted.entries.toList().let { w -> w.map { it.key }.toTypedArray() to w.map { it.value }.toTypedArray() }
+        return db.sql(
+            """SELECT v.entry_id, v.version, v.status, v.data, v.seo, v.author, v.created_at FROM entry_versions v
+               JOIN unnest(:ids::uuid[], :vs::int[]) AS w(id, version) ON w.id = v.entry_id AND w.version = v.version WHERE v.project_id = :p""",
+        ).bind("ids", ids).bind("vs", versions).bind("p", projectId)
+            .map { r, _ -> r.get("entry_id", UUID::class.java)!! to mapVersion(r) }.all().collectList().awaitSingle().toMap()
+    }
+
     override suspend fun replaceReferences(projectId: UUID, entryId: UUID, refs: Map<String, List<UUID>>) {
         db.sql("DELETE FROM entry_references WHERE project_id = :p AND from_entry_id = :e").bind("p", projectId).bind("e", entryId).fetch().awaitRowsUpdated()
         for ((field, ids) in refs) ids.distinct().forEachIndexed { i, to ->
@@ -224,6 +241,6 @@ class R2dbcEntryRepository(private val db: DatabaseClient) : EntryRepository {
     }
 
     override suspend fun dueScheduled(now: Instant, limit: Int): List<Entry> =
-        db.sql("SELECT $columns $from WHERE e.status = 'SCHEDULED' AND e.publish_at <= :now AND e.deleted_at IS NULL ORDER BY e.publish_at LIMIT :l")
+        db.sql("SELECT $columns $from WHERE (e.status = 'SCHEDULED' OR (e.status = 'PUBLISHED' AND e.live_version IS NOT NULL)) AND e.publish_at <= :now AND e.deleted_at IS NULL ORDER BY e.publish_at LIMIT :l")
             .bind("now", ts(now)!!).bind("l", limit).map { r, _ -> map(r) }.all().collectList().awaitSingle()
 }
