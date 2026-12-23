@@ -14,8 +14,10 @@ import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 import org.stuvvion.stuvgraph.shared.domain.SecretCipher
 import org.stuvvion.stuvgraph.webhooks.domain.DeliveryLog
+import org.stuvvion.stuvgraph.webhooks.domain.SlackMessage
 import org.stuvvion.stuvgraph.webhooks.domain.Webhook
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookEvents
+import org.stuvvion.stuvgraph.webhooks.domain.WebhookKind
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookUrlPolicy
 
@@ -23,7 +25,7 @@ import org.stuvvion.stuvgraph.webhooks.domain.WebhookUrlPolicy
 interface WebhookRepository {
     suspend fun list(projectId: UUID): List<Webhook>
     suspend fun find(projectId: UUID, id: UUID): Webhook?
-    suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String): Webhook
+    suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String, kind: WebhookKind): Webhook
     suspend fun update(projectId: UUID, id: UUID, name: String, url: String, events: Set<String>, active: Boolean): Webhook?
     suspend fun rotateSecret(projectId: UUID, id: UUID, secretEnc: String): Boolean
     suspend fun delete(projectId: UUID, id: UUID): Boolean
@@ -32,13 +34,15 @@ interface WebhookRepository {
     suspend fun target(id: UUID): WebhookTarget?
 }
 
-data class WebhookTarget(val url: String, val environment: String, val secretEnc: String, val active: Boolean)
+data class WebhookTarget(val url: String, val environment: String, val secretEnc: String, val active: Boolean, val kind: WebhookKind = WebhookKind.CUSTOM)
 
 data class PendingDelivery(val id: UUID, val webhookId: UUID, val projectId: UUID, val eventType: String, val payload: Map<String, Any?>, val attempts: Int, val createdAt: Instant)
 
 interface DeliveryRepository {
     /** Idempotente por (webhook, evento). `lockFor` reserva la fila para quien la crea (entrega inmediata de pruebas). */
     suspend fun enqueue(webhookId: UUID, projectId: UUID, eventId: UUID, eventType: String, payload: Map<String, Any?>, lockFor: Duration? = null): PendingDelivery?
+    /** Como [enqueue] pero con espera, y sin crear otra si ya hay una sin enviar: una tanda de cambios es un solo aviso. */
+    suspend fun enqueueOnce(webhookId: UUID, projectId: UUID, eventId: UUID, eventType: String, payload: Map<String, Any?>, delay: Duration)
     suspend fun claim(limit: Int, lease: Duration): List<PendingDelivery>
     suspend fun succeeded(id: UUID, responseCode: Int)
     suspend fun failed(id: UUID, responseCode: Int?, error: String, retryIn: Duration?)
@@ -78,15 +82,16 @@ class WebhookService(
     suspend fun get(ctx: ProjectContext, id: UUID): Webhook { ctx.require(WEBHOOKS_MANAGE); return webhooks.find(ctx.projectId, id) ?: throw NotFoundException("webhook") }
 
     /** El secreto se devuelve UNA vez, al crear (o al rotarlo). */
-    suspend fun create(ctx: ProjectContext, name: String, url: String, events: Collection<String>, environment: String = "live"): CreatedWebhook {
+    suspend fun create(ctx: ProjectContext, name: String, url: String, events: Collection<String>, environment: String = "live", kind: WebhookKind = WebhookKind.CUSTOM): CreatedWebhook {
         ctx.require(WEBHOOKS_MANAGE)
         if (environment !in setOf("live", "test")) throw InvalidInputException("invalid environment", mapOf("environment" to "live or test"))
         val cleanName = name.trim().ifEmpty { throw InvalidInputException("name required", mapOf("name" to "required")) }
         val target = WebhookUrlPolicy.check(url, allowInternalTargets)
-        val subscribed = WebhookEvents.validate(events)
+        // Un despliegue atiende a todo lo que cambia el sitio: elegir eventos sueltos solo daría páginas sin actualizar.
+        val subscribed = if (kind == WebhookKind.DEPLOY) setOf("entry.*") else WebhookEvents.validate(events)
         limits.checkCanCreateWebhook(ctx.organizationId)
         val secret = newSecret()
-        val w = webhooks.insert(ctx.projectId, cleanName, target, subscribed, environment, cipher.encrypt(secret))
+        val w = webhooks.insert(ctx.projectId, cleanName, target, subscribed, environment, cipher.encrypt(secret), kind)
         return CreatedWebhook(w, secret)
     }
 
@@ -95,7 +100,7 @@ class WebhookService(
         return webhooks.update(
             ctx.projectId, id, name?.trim()?.ifEmpty { null } ?: current.name,
             url?.let { WebhookUrlPolicy.check(it, allowInternalTargets) } ?: current.url,
-            events?.let { WebhookEvents.validate(it) } ?: current.events, active ?: current.active,
+            events?.takeIf { current.kind != WebhookKind.DEPLOY }?.let { WebhookEvents.validate(it) } ?: current.events, active ?: current.active,
         ) ?: throw NotFoundException("webhook")
     }
 
@@ -137,10 +142,15 @@ class WebhookFanoutHandler(private val webhooks: WebhookRepository, private val 
             "attributes" to event.payload.filterKeys { it !in setOf("entryId", "id", "contentType") },
         )
         for (w in webhooks.activeOf(event.projectId)) {
-            if (WebhookEvents.matches(w.events, event.type)) deliveries.enqueue(w.id, event.projectId, event.id, event.type, payload)
+            if (!WebhookEvents.matches(w.events, event.type) || !w.kind.wants(event.type, event.payload)) continue
+            if (w.kind == WebhookKind.DEPLOY) deliveries.enqueueOnce(w.id, event.projectId, event.id, event.type, payload, DEPLOY_DELAY)
+            else deliveries.enqueue(w.id, event.projectId, event.id, event.type, payload)
         }
     }
 }
+
+/** Espera antes de pedir un despliegue: publicar 50 entradas seguidas es un solo despliegue. */
+private val DEPLOY_DELAY: Duration = Duration.ofSeconds(20)
 
 class WebhookDispatcher(
     private val webhooks: WebhookRepository,
@@ -167,21 +177,29 @@ class WebhookDispatcher(
             return log(d, false, null, "webhook inactive or deleted", null)
         }
         val now = clock.instant()
+        if (target.kind != WebhookKind.CUSTOM) {
+            val body = if (target.kind == WebhookKind.SLACK) mapOf("text" to SlackMessage.of(d.eventType, d.payload)) else emptyMap()
+            return send(d, target.url, mapOf("Content-Type" to "application/json", "User-Agent" to USER_AGENT), json.write(body))
+        }
         val body = json.write(mapOf("id" to d.id.toString(), "event" to d.eventType, "environment" to target.environment, "payload" to d.payload, "sent_at" to now.toString()))
         val secret = cipher.decrypt(target.secretEnc)
         val headers = mapOf(
             "Content-Type" to "application/json",
-            "User-Agent" to "StuvGraph-Webhooks/2",
+            "User-Agent" to USER_AGENT,
             "X-CMS-Signature" to WebhookSignature.hex(secret, body),
             "X-CMS-Event" to d.eventType,
             "X-CMS-Delivery" to d.id.toString(),
             "X-CMS-Environment" to target.environment,
             "X-Stuvgraph-Signature" to WebhookSignature.timestamped(secret, now.epochSecond, body),
         )
+        return send(d, target.url, headers, body)
+    }
+
+    private suspend fun send(d: PendingDelivery, url: String, headers: Map<String, String>, body: ByteArray): DeliveryLog {
         val attempt = d.attempts + 1
         val retry = if (attempt >= maxAttempts) null else Duration.ofSeconds(minOf(3600L, 30L shl (attempt - 1).coerceAtMost(7)))
         return try {
-            val code = sender.post(target.url, headers, body)
+            val code = sender.post(url, headers, body)
             if (code in 200..299) { deliveries.succeeded(d.id, code); log(d, true, code, null, null) }
             else { deliveries.failed(d.id, code, "HTTP $code", retry); log(d, false, code, "HTTP $code", retry) }
         } catch (e: Exception) {
@@ -194,4 +212,6 @@ class WebhookDispatcher(
 
     private fun log(d: PendingDelivery, ok: Boolean, code: Int?, error: String?, retry: Duration?) =
         DeliveryLog(d.id, d.eventType, d.attempts + 1, ok, code, error, retry?.let { clock.instant().plus(it) }, d.createdAt)
+
+    private companion object { const val USER_AGENT = "StuvGraph-Webhooks/2" }
 }

@@ -150,7 +150,7 @@ class StudioGraphqlController(
 
     @MutationMapping
     suspend fun createWebhook(auth: Authentication, @Valid @Argument input: CreateWebhookRequest) =
-        webhooks.create(auth.projectContext(), input.name, input.url, input.events, input.environment).let { WebhookSecretView(it.webhook, it.secret) }
+        webhooks.create(auth.projectContext(), input.name, input.url, input.events, input.environment, input.kind).let { WebhookSecretView(it.webhook, it.secret) }
 
     @MutationMapping
     suspend fun updateWebhook(auth: Authentication, @Argument id: String, @Valid @Argument input: UpdateWebhookRequest) =

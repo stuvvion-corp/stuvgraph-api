@@ -15,6 +15,7 @@ import org.stuvvion.stuvgraph.content.domain.FieldType
 import org.stuvvion.stuvgraph.shared.domain.ConflictException
 import org.stuvvion.stuvgraph.shared.domain.ForbiddenOperationException
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
+import org.stuvvion.stuvgraph.studio.domain.PluginRules
 import org.stuvvion.stuvgraph.studio.domain.SeoAnalyzer
 import org.stuvvion.stuvgraph.studio.domain.SeoInput
 import org.stuvvion.stuvgraph.studio.domain.SettingsPolicy
@@ -70,4 +71,12 @@ class StudioTest {
         assertEquals(1, bad.stats["imagesWithoutAlt"])
     }
 
+
+    @Test fun `plugins need a unique slug, a name and an https address`() {
+        fun plugin(vararg p: Pair<String, Any?>) = mapOf<String, Any?>("slug" to "reloj", "name" to "Reloj", "url" to "https://plugins.example.com/reloj") + p
+        PluginRules.check(listOf(plugin(), plugin("slug" to "local", "url" to "http://localhost:4000/x"), mapOf("slug" to "heredado", "name" to "Del CMS")))
+        listOf(plugin("url" to "http://example.com"), plugin("url" to "javascript:alert(1)"), plugin("url" to "http://localhost.evil.com"), plugin("url" to "https://u:p@example.com"), plugin("slug" to "Reloj X"), plugin("name" to " "))
+            .forEach { assertFailsWith<InvalidInputException>(it.toString()) { PluginRules.check(listOf(it)) } }
+        assertFailsWith<InvalidInputException> { PluginRules.check(listOf(plugin(), plugin())) }
+    }
 }

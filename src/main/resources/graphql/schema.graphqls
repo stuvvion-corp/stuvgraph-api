@@ -345,10 +345,12 @@ input UpdateProjectInput { name: String!, defaultLocale: String!, locales: [Stri
 
 type ApiKey { id: ID!, name: String!, environment: String!, prefix: String!, abilities: [String!]!, expiresAt: String, lastUsedAt: String, revokedAt: String, createdAt: String! }
 
-type Webhook { id: ID!, name: String!, url: String!, events: [String!]!, environment: String!, active: Boolean!, createdAt: String!, updatedAt: String! }
+type Webhook { id: ID!, name: String!, url: String!, events: [String!]!, environment: String!, active: Boolean!, kind: WebhookKind!, createdAt: String!, updatedAt: String! }
+"CUSTOM: evento firmado. DEPLOY: aviso a Vercel, Netlify y similares cuando cambia lo publicado. SLACK: mensaje legible."
+enum WebhookKind { CUSTOM DEPLOY SLACK }
 type WebhookSecret { webhook: Webhook!, secret: String! }
 type WebhookDelivery { id: ID!, eventType: String!, attempts: Int!, delivered: Boolean!, responseCode: Int, lastError: String, nextAttemptAt: String, createdAt: String! }
-input CreateWebhookInput { name: String!, url: String!, events: [String!]!, "live o test." environment: String! = "live" }
+input CreateWebhookInput { name: String!, url: String!, "No hace falta con `kind: DEPLOY`." events: [String!]! = [], "live o test." environment: String! = "live", kind: WebhookKind! = CUSTOM }
 input UpdateWebhookInput { name: String, url: String, events: [String!], active: Boolean }
 
 type Backup { id: ID!, fileName: String!, sizeBytes: Int!, entries: Int!, types: Int!, createdBy: String, createdAt: String! }

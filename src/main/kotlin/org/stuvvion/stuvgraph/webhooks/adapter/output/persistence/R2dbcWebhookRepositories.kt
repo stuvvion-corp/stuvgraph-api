@@ -16,10 +16,11 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookRepository
 import org.stuvvion.stuvgraph.webhooks.application.WebhookTarget
 import org.stuvvion.stuvgraph.webhooks.domain.DeliveryLog
 import org.stuvvion.stuvgraph.webhooks.domain.Webhook
+import org.stuvvion.stuvgraph.webhooks.domain.WebhookKind
 import tools.jackson.core.type.TypeReference
 
 class R2dbcWebhookRepository(private val db: DatabaseClient) : WebhookRepository {
-    private val cols = "id, project_id, name, url, events, environment, active, created_at, updated_at"
+    private val cols = "id, project_id, name, url, events, environment, active, created_at, updated_at, kind"
 
     private fun map(r: Row) = Webhook(
         id = r.get("id", UUID::class.java)!!,
@@ -31,6 +32,7 @@ class R2dbcWebhookRepository(private val db: DatabaseClient) : WebhookRepository
         active = r.get("active", java.lang.Boolean::class.java)!!.booleanValue(),
         createdAt = r.get("created_at", OffsetDateTime::class.java)!!.toInstant(),
         updatedAt = r.get("updated_at", OffsetDateTime::class.java)!!.toInstant(),
+        kind = WebhookKind.valueOf(r.get("kind", String::class.java)!!),
     )
 
     override suspend fun list(projectId: UUID): List<Webhook> =
@@ -41,11 +43,11 @@ class R2dbcWebhookRepository(private val db: DatabaseClient) : WebhookRepository
         db.sql("SELECT $cols FROM webhooks WHERE project_id = :p AND id = :id").bind("p", projectId).bind("id", id)
             .map { r, _ -> map(r) }.one().awaitSingleOrNull()
 
-    override suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String): Webhook =
+    override suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String, kind: WebhookKind): Webhook =
         db.sql(
-            """INSERT INTO webhooks (project_id, name, url, events, environment, secret_enc)
-               VALUES (:p, :n, :u, :e, :env, :s) RETURNING $cols""",
-        ).bind("p", projectId).bind("n", name).bind("u", url).bind("e", events.toTypedArray()).bind("env", environment).bind("s", secretEnc)
+            """INSERT INTO webhooks (project_id, name, url, events, environment, secret_enc, kind)
+               VALUES (:p, :n, :u, :e, :env, :s, :k) RETURNING $cols""",
+        ).bind("p", projectId).bind("n", name).bind("u", url).bind("e", events.toTypedArray()).bind("env", environment).bind("s", secretEnc).bind("k", kind.name)
             .map { r, _ -> map(r) }.one().awaitSingle()
 
     override suspend fun update(projectId: UUID, id: UUID, name: String, url: String, events: Set<String>, active: Boolean): Webhook? =
@@ -67,9 +69,9 @@ class R2dbcWebhookRepository(private val db: DatabaseClient) : WebhookRepository
             .map { r, _ -> map(r) }.all().collectList().awaitSingle()
 
     override suspend fun target(id: UUID): WebhookTarget? =
-        db.sql("SELECT url, environment, secret_enc, active FROM webhooks WHERE id = :id").bind("id", id).map { r, _ ->
+        db.sql("SELECT url, environment, secret_enc, active, kind FROM webhooks WHERE id = :id").bind("id", id).map { r, _ ->
             WebhookTarget(r.get("url", String::class.java)!!, r.get("environment", String::class.java)!!, r.get("secret_enc", String::class.java)!!,
-                r.get("active", java.lang.Boolean::class.java)!!.booleanValue())
+                r.get("active", java.lang.Boolean::class.java)!!.booleanValue(), WebhookKind.valueOf(r.get("kind", String::class.java)!!))
         }.one().awaitSingleOrNull()
 }
 
@@ -91,6 +93,16 @@ class R2dbcDeliveryRepository(private val db: DatabaseClient) : DeliveryReposito
         ).bind("w", webhookId).bind("p", projectId).bind("e", eventId).bind("t", eventType).bind("d", JsonCodec.write(payload))
             .bind("lock", (lockFor?.seconds ?: 0L).toDouble())
             .map { r, _ -> pending(r) }.one().awaitSingleOrNull()
+
+    override suspend fun enqueueOnce(webhookId: UUID, projectId: UUID, eventId: UUID, eventType: String, payload: Map<String, Any?>, delay: Duration) {
+        db.sql(
+            """INSERT INTO webhook_deliveries (webhook_id, project_id, event_id, event_type, payload, next_attempt_at)
+               SELECT :w, :p, :e, :t, :d, now() + make_interval(secs => :delay)
+               WHERE NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE webhook_id = :w AND delivered_at IS NULL AND attempts = 0 AND locked_until IS NULL)
+               ON CONFLICT (webhook_id, event_id) DO NOTHING""",
+        ).bind("w", webhookId).bind("p", projectId).bind("e", eventId).bind("t", eventType).bind("d", JsonCodec.write(payload)).bind("delay", delay.seconds.toDouble())
+            .fetch().awaitRowsUpdated()
+    }
 
     override suspend fun claim(limit: Int, lease: Duration): List<PendingDelivery> =
         db.sql(

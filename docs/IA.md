@@ -17,6 +17,8 @@ Fuente del id del modelo: [model card de Claude Sonnet 5.5 en Bedrock](https://d
 | Traducir valores entre idiomas | `POST /api/v1/ai/translate` | `aiTranslate` |
 | Meta SEO (title, description, slug, keywords) | `POST /api/v1/ai/seo` | `aiSeo` |
 | Texto alternativo de imagen (PNG/JPEG/WebP/GIF ≤ 3,75 MB) | `POST /api/v1/ai/alt-text` (archivo) o `POST /api/v1/media/{id}/alt-text` (biblioteca) | — |
+| Página completa con secciones, desde una descripción | `POST /api/v1/ai/generate` con `contentType` | `aiGenerateEntry` |
+| Traducir o completar el SEO de todo un tipo | `POST /api/v1/ai/jobs` | — |
 | Proponer un tipo de contenido desde una descripción | `POST /api/v1/ai/content-model` | `aiProposeContentType` |
 | Búsqueda semántica / relacionados | `GET /api/v1/search`, `GET …/related` | `semanticSearch`, `Entry.related` |
 
@@ -26,7 +28,7 @@ Fuente del id del modelo: [model card de Claude Sonnet 5.5 en Bedrock](https://d
 - Prompts con el contenido del usuario dentro de `<input>` y regla de tratarlo como datos; salidas JSON filtradas a las claves esperadas y validadas (los tipos propuestos pasan por el mismo `SchemaValidator`).
 - `format: HTML` en `/ai/generate` devuelve HTML para campos de texto enriquecido. Si una reescritura o traducción llega al máximo de salida se rechaza (422) en vez de devolver el texto cortado: hay que enviarlo por partes, como hace el panel.
 - El texto alternativo desde la biblioteca envía al modelo la imagen reducida a 1080 px. `AI_VISION_MONTHLY_LIMIT` (30) limita cuántas se describen al mes por organización: súbelo si se va a usar en lote.
-- La IA nunca guarda ni publica: devuelve borradores con `generationId`.
+- La IA nunca guarda ni publica: devuelve borradores con `generationId`. Los trabajos en lote guardan propuestas aparte; se pausan al agotar la cuota y siguen cuando vuelve a haber.
 - Embeddings: solo de contenido publicado, re-indexado asíncrono por outbox y solo si el texto cambió (hash), y solo para organizaciones con el módulo de IA.
 
 ## Requisitos en AWS (pendientes de autorizar; ver DESPLIEGUE.md)
@@ -45,6 +47,5 @@ Fuente del id del modelo: [model card de Claude Sonnet 5.5 en Bedrock](https://d
 3. Alarma de coste de Bedrock en AWS Budgets (`budgets.tf`).
 
 ## Pendiente (fase 2)
-- Servidor MCP (Spring AI MCP Server WebFlux) con herramientas de contenido que respeten las habilidades de la clave, y agentes en lote (traducir todo un tipo, SEO masivo) con aprobación por campo.
 - Bedrock Guardrails opcional (`AI_GUARDRAIL_ID`).
 - Búsqueda híbrida (texto completo + vector con fusión de rangos).

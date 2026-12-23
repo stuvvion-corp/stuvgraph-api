@@ -263,7 +263,8 @@ class ContentService(
         val updated = entries.update(ctx.projectId, id, current.version, current.slug, status, current.data, current.seo, null, current.publishedAt, ctx.actor)
             ?: throw ConflictException("entry was modified by someone else; reload and retry")
         entries.snapshot(updated)
-        events.entryChanged(updated, if (status == EntryStatus.ARCHIVED) "entry.unpublished" else "entry.updated")
+        events.entryChanged(updated, if (current.status == EntryStatus.PUBLISHED || status == EntryStatus.ARCHIVED) "entry.unpublished" else "entry.updated")
+        if (status == EntryStatus.IN_REVIEW) events.entryChanged(updated, "entry.review_requested")
         return updated
     }
 
