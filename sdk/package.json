@@ -1,0 +1,19 @@
+{
+  "name": "@stuvvion/stuvgraph",
+  "version": "0.1.0",
+  "description": "Cliente de StuvGraph para sitios y aplicaciones en TypeScript y JavaScript.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "sideEffects": false,
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "prepack": "npm run build"
+  },
+  "publishConfig": { "access": "restricted" },
+  "devDependencies": { "typescript": "^5.9.0" }
+}
