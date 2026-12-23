@@ -35,6 +35,7 @@ import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssu
 import org.stuvvion.stuvgraph.access.application.SsoIdentity
 import org.stuvvion.stuvgraph.access.domain.ApiKeyHasher
 import org.stuvvion.stuvgraph.access.domain.ProjectContext
+import org.stuvvion.stuvgraph.ai.application.AiBatchService
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.application.SaveEntryCommand
@@ -42,6 +43,7 @@ import org.stuvvion.stuvgraph.content.domain.EntryStatus
 import org.stuvvion.stuvgraph.content.domain.FieldDefinition
 import org.stuvvion.stuvgraph.content.domain.FieldType
 import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.ReactiveUnitOfWork
+import org.stuvvion.stuvgraph.observability.application.VariantEventBuffer
 import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
 import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
@@ -58,7 +60,7 @@ import org.testcontainers.utility.DockerImageName
     properties = [
         "spring.ai.model.chat=none", "spring.ai.model.embedding=none",
         "stuvgraph.management.enabled=false", "stuvgraph.security.jwks-uri=http://localhost:1/jwks",
-        "stuvgraph.outbox.relay-delay-ms=600000", "stuvgraph.scheduling.publish-delay-ms=600000",
+        "stuvgraph.outbox.relay-delay-ms=600000", "stuvgraph.ai.jobs-delay-ms=600000", "stuvgraph.scheduling.publish-delay-ms=600000",
         "stuvgraph.webhooks.dispatch-delay-ms=600000", "stuvgraph.webhooks.allow-private-targets=true",
         "stuvgraph.security.encryption-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
     ],
@@ -102,6 +104,8 @@ class ApiIntegrationTest {
     @Autowired lateinit var tokens: HmacStudioTokenIssuer
     @Autowired lateinit var content: ContentService
     @Autowired lateinit var tx: TransactionalOperator
+    @Autowired lateinit var batch: AiBatchService
+    @Autowired lateinit var variantEvents: VariantEventBuffer
 
     private lateinit var web: WebTestClient
     private val adminKey = "cms_live_" + "A".repeat(40)
@@ -424,5 +428,71 @@ class ApiIntegrationTest {
         val e = content.createEntry(ctx, "note", SaveEntryCommand(null, null, mapOf("title" to "x"), null))
         runCatching { ReactiveUnitOfWork(tx).run<Unit> { content.publish(ctx, e.id, null); error("falla la segunda entrada") } }
         assertEquals(EntryStatus.DRAFT, content.getEntryById(ctx, e.id).status)
+    }
+
+    /** Proyecto nuevo con una clave de todo permitido, y un tipo público con una entrada publicada. */
+    private fun landing(slug: String, key: String): Pair<UUID, String> {
+        val project = runBlocking { insertProject(UUID.randomUUID(), slug).also { insertKey(it, key, arrayOf("*")) } }
+        val fields = listOf(mapOf("name" to "title", "type" to "TEXT", "required" to true, "localized" to true), mapOf("name" to "body", "type" to "RICH_TEXT", "localized" to true))
+        json("/api/v1/content-types", key, mapOf("apiId" to "landing", "name" to "Landing", "fields" to fields)).expectStatus().isCreated
+        web.put().uri("/api/v1/content-types/landing").key(key).contentType(MediaType.APPLICATION_JSON).bodyValue(mapOf("name" to "Landing", "fields" to fields, "publicRead" to true)).exchange().expectStatus().isOk
+        val id = json("/api/v1/entries/landing", key, mapOf("slug" to "inicio", "values" to mapOf("title" to "Largo", "body" to "<p>Texto</p>"))).expectStatus().isCreated
+            .expectBody(Map::class.java).returnResult().responseBody!!.let { (it["data"] as Map<*, *>)["id"] as String }
+        json("/api/v1/entries/landing/$id/publish", key, emptyMap<String, Any>()).expectStatus().isOk
+        return project to id
+    }
+
+    @Test fun `ai jobs propose in the background and apply on request`() {
+        val key = "cms_live_" + "G".repeat(40)
+        val (_, id) = landing("lotes", key)
+        val job = json("/api/v1/ai/jobs", key, mapOf("kind" to "SEO", "contentType" to "landing")).expectStatus().isCreated
+            .expectBody().jsonPath("$.data.running").isEqualTo(true).jsonPath("$.data.total").isEqualTo(1).returnResult()
+            .let { String(it.responseBody!!).substringAfter("\"id\":\"").substringBefore('"') }
+        runBlocking { assertEquals(1, batch.processNext()); assertEquals(0, batch.processNext()) }
+        web.get().uri("/api/v1/ai/jobs/$job").key(key).exchange().expectStatus().isOk.expectBody()
+            .jsonPath("$.data.ready").isEqualTo(1).jsonPath("$.data.entries[0].changes[0].path").isEqualTo("seo.title").jsonPath("$.data.entries[0].changes[0].after").isEqualTo("Título SEO")
+        web.get().uri("/api/v1/ai/jobs/$job").key(readerKey).exchange().expectStatus().isForbidden
+        json("/api/v1/ai/jobs/$job/apply", key, mapOf("entryIds" to listOf(id))).expectStatus().isOk.expectBody().jsonPath("$.data.applied").isEqualTo(1)
+        web.get().uri("/api/v1/entries/landing/$id").key(key).exchange().expectBody()
+            .jsonPath("$.data.attributes.seo.description").isEqualTo("Descripción").jsonPath("$.data.attributes.pendingChanges").isEqualTo(true).jsonPath("$.data.attributes.values.title").isEqualTo("Largo")
+        web.get().uri("/api/v1/ai/jobs").key(key).exchange().expectBody().jsonPath("$.data.length()").isEqualTo(1)
+        web.delete().uri("/api/v1/ai/jobs/$job").key(key).exchange().expectStatus().isNoContent
+    }
+
+    @Test fun `experiments are delivered with public content and count what the browser reports`() {
+        val key = "cms_live_" + "H".repeat(40)
+        val (project, id) = landing("pruebas", key)
+        fun body(name: String) = mapOf("entryId" to id, "name" to name, "goal" to mapOf("type" to "PATH", "value" to "/gracias"), "variants" to listOf(
+            mapOf("key" to "original", "name" to "Original", "weight" to 50), mapOf("key" to "corto", "name" to "Corto", "weight" to 50, "values" to mapOf("es" to mapOf("title" to "Corto"))),
+        ))
+        fun create(name: String) = json("/api/v1/experiments", key, body(name)).expectStatus().isCreated.expectBody(Map::class.java).returnResult().responseBody!!.let { (it["data"] as Map<*, *>)["id"] as String }
+        val x = create("Título"); val other = create("Otra")
+        json("/api/v1/experiments/$x/start", key, emptyMap<String, Any>()).expectStatus().isOk.expectBody().jsonPath("$.data.status").isEqualTo("RUNNING")
+        json("/api/v1/experiments/$other/start", key, emptyMap<String, Any>()).expectStatus().isEqualTo(409)
+        web.get().uri("/api/v1/public/content/$project/landing/inicio").exchange().expectStatus().isOk.expectBody()
+            .jsonPath("$.data.attributes.values.title").isEqualTo("Largo").jsonPath("$.meta.experiment.id").isEqualTo(x)
+            .jsonPath("$.meta.experiment.variants[1].values.title").isEqualTo("Corto").jsonPath("$.meta.experiment.goal.type").isEqualTo("PATH")
+
+        val site = json("/api/v1/observability/sites", key, mapOf("name" to "Sitio", "domain" to "tienda.example")).expectStatus().isCreated
+            .expectBody().returnResult().let { String(it.responseBody!!).substringAfter("\"siteKey\":\"").substringBefore('"') }
+        fun event(type: String, experiment: String, variant: String) = """{"type":"$type","path":"/","device":"mobile","experiment":"$experiment","variant":"$variant"}"""
+        val events = listOf(event("exposure", x, "corto"), event("exposure", x, "corto"), event("conversion", x, "corto"), event("exposure", x, "original"),
+            event("exposure", x, "inventada"), event("exposure", other, "corto"), event("exposure", "nada", "corto"))
+        web.post().uri("/api/v1/public/observability/events").header("Origin", "https://www.tienda.example").contentType(MediaType.TEXT_PLAIN)
+            .bodyValue("""{"site":"$site","events":[${events.joinToString(",")}]}""").exchange().expectStatus().isAccepted
+        runBlocking { variantEvents.flush(); variantEvents.flush() }
+        // El planificador vacía la misma cola cada 2 s: puede estar terminando de guardar lo que ya sacó.
+        var result = ""
+        for (i in 1..20) {
+            result = String(web.get().uri("/api/v1/experiments/$x").key(key).exchange().expectBody().returnResult().responseBody!!)
+            if ("\"exposures\":2" in result) break
+            Thread.sleep(100)
+        }
+        assertTrue(""""key":"corto","exposures":2,"conversions":1,"rate":0.5""" in result, result)
+        assertTrue(""""key":"original","exposures":1,"conversions":0""" in result && "inventada" !in result, result)
+        web.get().uri("/api/v1/experiments/$other").key(key).exchange().expectBody().jsonPath("$.data.results[1].exposures").isEqualTo(0)
+
+        json("/api/v1/experiments/$x/stop", key, mapOf("winner" to "corto")).expectStatus().isOk.expectBody().jsonPath("$.data.winner").isEqualTo("corto")
+        web.get().uri("/api/v1/entries/landing/$id").key(key).exchange().expectBody().jsonPath("$.data.attributes.values.title").isEqualTo("Corto").jsonPath("$.data.attributes.pendingChanges").isEqualTo(true)
     }
 }

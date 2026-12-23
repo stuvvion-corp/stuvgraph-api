@@ -62,6 +62,9 @@ import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
 import org.stuvvion.stuvgraph.entitlements.application.CachedEntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.application.EntitlementSource
 import org.stuvvion.stuvgraph.entitlements.application.PlanLimits
+import org.stuvvion.stuvgraph.experiments.adapter.output.persistence.R2dbcExperimentRepository
+import org.stuvvion.stuvgraph.experiments.application.ExperimentRepository
+import org.stuvvion.stuvgraph.experiments.application.ExperimentService
 import org.stuvvion.stuvgraph.observability.adapter.input.scheduler.ObservabilityScheduler
 import org.stuvvion.stuvgraph.observability.adapter.input.web.RequestLogFilter
 import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcRequestLogRepository
@@ -72,6 +75,7 @@ import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
 import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
 import org.stuvvion.stuvgraph.observability.application.Retention
 import org.stuvvion.stuvgraph.observability.application.SiteRepository
+import org.stuvvion.stuvgraph.observability.application.VariantEventBuffer
 import org.stuvvion.stuvgraph.observability.application.WebAnalyticsService
 import org.stuvvion.stuvgraph.observability.application.WebEventBuffer
 import org.stuvvion.stuvgraph.observability.application.WebEventRepository
@@ -256,10 +260,16 @@ class WiringConfig {
     @Bean fun siteRepository(db: DatabaseClient): SiteRepository = R2dbcSiteRepository(db)
     @Bean fun webEventRepository(db: DatabaseClient): WebEventRepository = R2dbcWebEventRepository(db)
     @Bean fun webEventBuffer(events: WebEventRepository) = WebEventBuffer(events)
-    @Bean fun webAnalyticsService(sites: SiteRepository, events: WebEventRepository, buffer: WebEventBuffer, limits: PlanLimits, retention: Retention, clock: Clock) =
-        WebAnalyticsService(sites, events, buffer, limits, retention, clock)
-    @Bean fun observabilityScheduler(requests: RequestLogBuffer, web: WebEventBuffer, retention: Retention, logs: RequestLogRepository, events: WebEventRepository) =
-        ObservabilityScheduler(listOf(requests, web), retention, listOf(logs, events))
+    @Bean fun webAnalyticsService(sites: SiteRepository, events: WebEventRepository, buffer: WebEventBuffer, limits: PlanLimits, retention: Retention, clock: Clock, variants: VariantEventBuffer) =
+        WebAnalyticsService(sites, events, buffer, limits, retention, clock, variants = variants)
+    @Bean fun observabilityScheduler(requests: RequestLogBuffer, web: WebEventBuffer, variants: VariantEventBuffer, retention: Retention, logs: RequestLogRepository, events: WebEventRepository) =
+        ObservabilityScheduler(listOf(requests, web, variants), retention, listOf(logs, events))
+
+    // ---- Pruebas A/B: variantes de una entrada; los avisos llegan por el mismo script que las visitas
+    @Bean fun experimentRepository(db: DatabaseClient): ExperimentRepository = R2dbcExperimentRepository(db)
+    @Bean fun variantEventBuffer(experiments: ExperimentRepository) = VariantEventBuffer(experiments)
+    @Bean fun experimentService(experiments: ExperimentRepository, content: ContentService, projects: ProjectRepository, workflows: WorkflowRepository) =
+        ExperimentService(experiments, content, projects, ApprovalGate(workflows))
 
     // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
     @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()
