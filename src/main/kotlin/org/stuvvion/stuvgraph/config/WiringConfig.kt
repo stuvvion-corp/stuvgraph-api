@@ -23,8 +23,11 @@ import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockEmbedder
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockTextModel
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.RoutingTextModel
+import org.stuvvion.stuvgraph.ai.adapter.input.scheduler.AiJobScheduler
+import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcAiJobRepository
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcAiLedger
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcEmbeddingStore
+import org.stuvvion.stuvgraph.ai.application.AiBatchService
 import org.stuvvion.stuvgraph.ai.application.AiLimits
 import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.application.SemanticSearchService
@@ -214,6 +217,9 @@ class WiringConfig {
                         @Value("\${stuvgraph.ai.max-output-tokens:2000}") maxOut: Int,
                         @Value("\${stuvgraph.ai.vision-monthly-limit:30}") visionLimit: Int) =
         AiService(model, ledger, gate, content, clock, AiLimits(maxOutputTokens = maxOut, visionMonthlyLimit = visionLimit))
+
+    @Bean fun aiBatchService(db: DatabaseClient, ai: AiService, content: ContentService, projects: ProjectRepository) = AiBatchService(R2dbcAiJobRepository(db), ai, content, projects)
+    @Bean fun aiJobScheduler(batch: AiBatchService) = AiJobScheduler(batch)
 
     @Bean fun semanticSearchService(embedder: Embedder, db: DatabaseClient, entries: EntryRepository, types: ContentTypeRepository, projects: ProjectRepository, content: ContentService, ai: AiService) =
         SemanticSearchService(embedder, R2dbcEmbeddingStore(db), entries, types, projects, content, ai)
