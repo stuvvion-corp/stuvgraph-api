@@ -22,6 +22,17 @@ Con `projectId` se lee lo publicado de los tipos marcados como públicos (Studio
 ## Tipos
 `GET /v2/schema?format=typescript` genera los tipos de tus grupos de campos.
 
+## Productos de StuvCommerce
+Un campo de tipo «product» guarda los ids de los productos. El nombre, el precio y las existencias se leen de la tienda con su clave pública:
+
+```ts
+import { createStore, formatPrice } from '@stuvvion/stuvgraph';
+
+const store = createStore({ storeKey: 'sck_…' });
+const products = await store.products(block.products);         // en el orden elegido; sin los que ya no se venden
+formatPrice(products[0].priceCents, products[0].currency, 'es');
+```
+
 ## Pruebas A/B
 Necesitan el script de observabilidad en la página. Solo en el navegador:
 

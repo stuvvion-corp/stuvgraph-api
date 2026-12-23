@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import type { Block } from '@/lib/stuvgraph';
+import { ProductGrid } from './product-grid';
 import { RichText } from './rich-text';
 
 /**
@@ -10,6 +11,8 @@ const SECTIONS: Record<string, ComponentType<{ block: any }>> = {
     heroSection: ({ block }: { block: { headline?: string; body?: string } }) => (
         <section><h2>{block.headline}</h2><RichText html={block.body} /></section>
     ),
+    // Un campo de tipo «product» llamado «products».
+    productsSection: ({ block }: { block: { title?: string; products?: string[] } }) => <ProductGrid title={block.title} ids={block.products} />,
 };
 
 export function Sections({ blocks = [] }: { blocks?: Block[] }) {

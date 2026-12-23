@@ -1,5 +1,7 @@
 package org.stuvvion.stuvgraph.integration
 
+import java.net.URI
+import java.net.URLDecoder
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.test.assertEquals
@@ -48,6 +50,7 @@ import org.stuvvion.stuvgraph.outbox.application.OutboxRelay
 import org.stuvvion.stuvgraph.webhooks.application.WebhookDispatcher
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
 import java.util.concurrent.CopyOnWriteArrayList
+import reactor.core.publisher.Mono
 import reactor.netty.http.server.HttpServer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
@@ -74,7 +77,21 @@ class ApiIntegrationTest {
         fun props(r: DynamicPropertyRegistry) {
             r.add("DB_HOST") { pg.host }; r.add("DB_PORT") { pg.firstMappedPort }; r.add("DB_NAME") { pg.databaseName }
             r.add("DB_USER") { pg.username }; r.add("DB_PASSWORD") { pg.password }
+            r.add("stuvgraph.commerce.base-url") { "http://localhost:${store.port()}" }
         }
+
+        /** Tienda de StuvCommerce de mentira: guarda lo que le piden y solo acepta [STORE_KEY]. */
+        const val STORE_KEY = "sck_abcdefghijklmnopqrstuvwxyz"
+        val storeQueries = CopyOnWriteArrayList<String>()
+        private val store = HttpServer.create().port(0).route { r ->
+            r.get("/store/v1/products") { req, res ->
+                storeQueries += URLDecoder.decode(req.uri().substringAfter('?'), Charsets.UTF_8)
+                if (req.requestHeaders()["X-Store-Key"] != STORE_KEY) res.status(401).send()
+                else res.header("Content-Type", "application/json").sendString(Mono.just(
+                    """{"items":[{"id":"0b7f6a52-7f0e-4a5e-9d3c-1c2d3e4f5a6b","slug":"taza","name":"Taza","brand":null,"currency":"USD","priceCents":1250,"maxPriceCents":1500,
+                       "compareAtCents":null,"image":{"url":"https://cdn.example/taza.webp","alt":"Taza"},"variantCount":2,"available":true,"sku":"TZ-1"}],"nextPage":2}"""))
+            }
+        }.bindNow()
     }
 
     @TestConfiguration
@@ -494,5 +511,32 @@ class ApiIntegrationTest {
 
         json("/api/v1/experiments/$x/stop", key, mapOf("winner" to "corto")).expectStatus().isOk.expectBody().jsonPath("$.data.winner").isEqualTo("corto")
         web.get().uri("/api/v1/entries/landing/$id").key(key).exchange().expectBody().jsonPath("$.data.attributes.values.title").isEqualTo("Corto").jsonPath("$.data.attributes.pendingChanges").isEqualTo(true)
+    }
+
+    @Test
+    fun `products of the connected store can be searched and resolved by id`() {
+        val key = "cms_live_" + "S".repeat(40); val reader = "cms_live_" + "T".repeat(40)
+        runBlocking { insertProject(UUID.randomUUID(), "tienda").let { insertKey(it, key, arrayOf("*")); insertKey(it, reader, arrayOf("entries:read")) } }
+        fun products(query: String = "") = web.get().uri(URI("http://localhost:$port/api/v1/commerce/products$query")).key(reader).exchange()
+        fun connect(storeKey: String, enabled: Boolean = true) = web.patch().uri("/api/v1/settings/integrations").key(key).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("stuvcommerce_enabled" to enabled, "stuvcommerce_store_key" to storeKey)).exchange()
+
+        products().expectStatus().isEqualTo(409)
+        connect("pk_live_otra").expectStatus().isEqualTo(422).expectBody().jsonPath("$.errors.stuvcommerce_store_key").exists()
+        connect(STORE_KEY).expectStatus().isOk.expectBody().jsonPath("$.data.stuvcommerce_store_key").isEqualTo(STORE_KEY)
+
+        products("?query=taza%20%26%20%7Bplato%7D&page=3").expectStatus().isOk.expectBody()
+            .jsonPath("$.data[0].id").isEqualTo("0b7f6a52-7f0e-4a5e-9d3c-1c2d3e4f5a6b").jsonPath("$.data[0].attributes.imageUrl").isEqualTo("https://cdn.example/taza.webp")
+            .jsonPath("$.data[0].attributes.priceCents").isEqualTo(1250).jsonPath("$.meta.nextPage").isEqualTo(2)
+        assertEquals("page=3&query=taza & {plato}", storeQueries.last())
+        val a = UUID.randomUUID(); val b = UUID.randomUUID()
+        products("?ids=$b,$a,$b").expectStatus().isOk.expectBody().jsonPath("$.meta.nextPage").isEmpty
+        assertEquals("ids=$b,$a", storeQueries.last())
+        products("?ids=" + List(51) { UUID.randomUUID() }.joinToString(",")).expectStatus().isEqualTo(422)
+
+        connect("sck_" + "x".repeat(30)).expectStatus().isOk
+        products().expectStatus().isEqualTo(422).expectBody().jsonPath("$.errors.stuvcommerce_store_key").exists()
+        connect(STORE_KEY, enabled = false).expectStatus().isOk
+        products().expectStatus().isEqualTo(409)
     }
 }

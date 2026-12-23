@@ -5,3 +5,5 @@ export type { ImageOptions, ImageRatio } from './images.js';
 export { applyVariant, chooseVariant, trackConversion } from './experiments.js';
 export type { Experiment, Goal, Variant } from './experiments.js';
 export { verifyWebhook } from './webhooks.js';
+export { createStore, formatPrice } from './store.js';
+export type { Product, Store, StoreOptions } from './store.js';

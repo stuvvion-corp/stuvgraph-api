@@ -7,6 +7,10 @@ h1 { font-size: 2.25rem; }
 a { color: inherit; text-underline-offset: 0.2em; }
 img { display: block; width: 100%; height: auto; object-fit: cover; border-radius: 0.5rem; }
 .posts { display: grid; gap: 2rem; padding: 0; list-style: none; }
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 1.5rem; padding: 0; list-style: none; }
+.products img { aspect-ratio: 1; }
+.products h3 { margin: 0.75rem 0 0; font-size: 1rem; }
+.products p { margin: 0.25rem 0 0; }
 .rich-text { overflow-wrap: break-word; }
 .notice { margin: 0; padding: 0.75rem 1.25rem; background: #fde68a; color: #1c1917; }
 [data-waiting] { visibility: hidden; }
