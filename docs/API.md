@@ -16,7 +16,7 @@ Errores: `{code, message, errors?}` — `401`, `403 forbidden`, `402 plan_requir
 | `POST …/{id}/preview` `{locale?}` → `{token, url, expiresAt}` | `entries:read`+`drafts:read` |
 | `GET …/versions` · `POST …/versions/{n}/restore` | `entries:read`+`drafts:read` · `entries:update` |
 | `DELETE /entries/{type}/{id}` | `entries:delete` |
-| `POST /ai/generate` (`contentType` opcional → valores por campo), `POST /ai/generate/stream` (SSE), `/ai/rewrite`, `/ai/translate`, `/ai/seo`, `/ai/alt-text` (multipart `image`), `/ai/content-model` | `ai:use` + módulo `ai` del plan |
+| `POST /ai/generate` (`contentType` opcional → valores por campo), `POST /ai/generate/stream` (SSE), `/ai/rewrite`, `/ai/translate`, `/ai/seo`, `/ai/alt-text` (multipart `image`), `/media/{id}/alt-text`, `/ai/content-model` | `ai:use` + módulo `ai` del plan |
 | `GET /search?q=&type=&limit=` · `GET /entries/{type}/{id}/related` | `entries:read` + `ai:use` (búsqueda) |
 
 Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes": {contentType, slug, status, locale, values, seo, version, publishAt, publishedAt, createdAt, updatedAt}}}`. Listas: `data: [...]`, `meta.page {currentPage, perPage, total, lastPage}`. Página máx. 100.
@@ -87,6 +87,16 @@ Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>`
 Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
 Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
 
+## Lectura pública `/api/v1/public/content/{projectId}`
+Lo publicado de los tipos con `publicRead` se lee **sin clave API**, desde cualquier origen. Se activa por tipo: `PUT /content-types/{apiId}` con `publicRead: true` (o en el panel, Settings › API › Public content). Por defecto ningún tipo es público, y uno que no lo es responde 404.
+
+| Método | Ruta | Parámetros |
+|---|---|---|
+| GET | `/{type}` | `locale`, `filter[slug]`, `sort` (por defecto `-publishedAt`), `page[number]`, `page[size]` |
+| GET | `/{type}/{idOrSlug}` | `locale` |
+
+El idioma va en la URL, no en cabeceras, para que cualquier CDN pueda guardar la respuesta. `Cache-Control: public, max-age=60, stale-while-revalidate=3600` y `ETag` (`If-None-Match` responde 304). Un cambio tarda como mucho 75 s en verse, más lo que tarde el CDN que se ponga delante. No devuelve borradores, autores ni versiones anteriores.
+
 ## Medios `/api/v1/media`
 Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR y superiores: todas; VIEWER: lectura). Los archivos van directo a un bucket S3 privado; la API no transporta bytes.
 
@@ -99,6 +109,18 @@ Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR
 | GET | `/media/folders` | Carpetas usadas |
 | GET/PATCH/DELETE | `/media/{id}` | Ver / cambiar `folder`, `title`, `alt` (`{"es": "..."}`) / borrar (emite `media.deleted`) |
 | GET | `/public/media/{id}/{fileName}` | **Sin credencial**: 302 a una URL temporal de S3 (1 h). Es la `url` estable de cada medio |
+
+### Imágenes a medida
+La `url` pública admite parámetros; sin ellos se entrega el original.
+
+| Parámetro | Valores |
+|---|---|
+| `w` | Ancho. Se ajusta al siguiente de 64, 128, 256, 384, 640, 828, 1080, 1200, 1920, 2560. Nunca se amplía |
+| `ar` | Proporción con recorte en la zona con más contenido: `1:1`, `4:3`, `3:2`, `16:9`, `1.91:1`, `3:4`, `2:3`, `9:16` |
+| `fm` | `auto` (WebP si el navegador lo acepta), `webp`, `jpg`, `png`. Por defecto, el formato original (GIF y AVIF pasan a WebP) |
+| `q` | Calidad: 50, 65, 75 (por defecto) u 85 |
+
+Ejemplo: `…/public/media/{id}/foto.jpg?w=828&ar=16:9&fm=auto`. La primera petición genera la versión con libvips y la guarda en el bucket (`…/variants/`); se borran con el archivo. Originales de más de 30 MB o 50 megapíxeles, SVG y cualquier fallo de conversión entregan el original.
 
 Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/json, mp4/webm, audio mpeg/ogg/wav. SVG se descarga como adjunto (no se ejecuta en el navegador). Tamaño máximo `MEDIA_MAX_BYTES` (50 MB por defecto). Las subidas sin completar se borran tras 1 día.
 Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.

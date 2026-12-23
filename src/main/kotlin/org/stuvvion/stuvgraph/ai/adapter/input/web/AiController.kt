@@ -30,9 +30,11 @@ import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.application.SemanticSearchService
 import org.stuvvion.stuvgraph.ai.domain.ImageInput
 import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
+import org.stuvvion.stuvgraph.ai.domain.TextFormat
 import org.stuvvion.stuvgraph.content.adapter.input.web.ContentMapper
 import org.stuvvion.stuvgraph.content.adapter.input.web.Document
 import org.stuvvion.stuvgraph.content.adapter.input.web.Locales
+import org.stuvvion.stuvgraph.media.application.MediaService
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 
@@ -43,6 +45,8 @@ data class GenerateRequest(
     @field:Min(50) @field:Max(2_000) val maxWords: Int = 600,
     /** Si se indica, la IA propone valores para los campos de texto de ese tipo de contenido. */
     @field:Size(max = 64) val contentType: String? = null,
+    /** Formato del texto generado cuando no se indica `contentType`: usa HTML para campos de texto enriquecido. */
+    val format: TextFormat = TextFormat.MARKDOWN,
 )
 data class RewriteRequest(@field:NotBlank @field:Size(max = 20_000) val text: String, val style: RewriteStyle, @field:Size(max = 10) val locale: String? = null)
 data class TranslateRequest(@field:Size(min = 1, max = 50) val values: Map<String, String>, @field:NotBlank val from: String, @field:NotBlank val to: String)
@@ -54,7 +58,7 @@ data class ContentModelRequest(@field:NotBlank @field:Size(max = 2_000) val desc
 /** IA de contenido (Amazon Bedrock). Todas las respuestas son borradores con el id de generación para auditoría. */
 @RestController
 @RequestMapping("/api/v1")
-class AiController(private val ai: AiService, private val search: SemanticSearchService, private val projects: ProjectRepository) {
+class AiController(private val ai: AiService, private val search: SemanticSearchService, private val projects: ProjectRepository, private val media: MediaService) {
 
     private suspend fun defaultLocale(auth: Authentication) = projects.find(auth.projectContext().projectId)?.defaultLocale ?: throw NotFoundException("project")
 
@@ -63,7 +67,7 @@ class AiController(private val ai: AiService, private val search: SemanticSearch
         val ctx = auth.projectContext()
         val locale = body.locale ?: defaultLocale(auth)
         return if (body.contentType != null) ai.generateEntry(ctx, body.contentType, body.brief, locale, body.tone)
-        else ai.generate(ctx, body.brief, locale, body.tone, body.maxWords)
+        else ai.generate(ctx, body.brief, locale, body.tone, body.maxWords, body.format)
     }
 
     @PostMapping("/ai/generate/stream", produces = [MediaType.TEXT_EVENT_STREAM_VALUE])
@@ -105,6 +109,16 @@ class AiController(private val ai: AiService, private val search: SemanticSearch
         val joined = DataBufferUtils.join(image.content(), AiService.MAX_IMAGE_BYTES + 1).awaitSingle()
         val bytes = ByteArray(joined.readableByteCount()).also { joined.read(it); DataBufferUtils.release(joined) }
         return ai.altText(auth.projectContext(), ImageInput(bytes, mime), locale ?: defaultLocale(auth))
+    }
+
+    /** Texto alternativo de un archivo de la biblioteca. No lo guarda: se acepta con `PATCH /media/{id}`. */
+    @PostMapping("/media/{id}/alt-text")
+    suspend fun mediaAltText(auth: Authentication, @PathVariable id: UUID, @RequestParam(required = false) locale: String?): Any {
+        val ctx = auth.projectContext()
+        val target = locale ?: defaultLocale(auth)
+        ai.guard(ctx)
+        val file = media.image(ctx, id, AiService.MAX_IMAGE_BYTES)
+        return ai.altText(ctx, ImageInput(file.bytes, file.mimeType), target)
     }
 
     @PostMapping("/ai/content-model")

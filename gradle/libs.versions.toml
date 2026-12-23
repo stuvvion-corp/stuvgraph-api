@@ -31,6 +31,7 @@ kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect" }
 reactor-kotlin = { module = "io.projectreactor.kotlin:reactor-kotlin-extensions" }
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core" }
 coroutines-reactor = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-reactor" }
+caffeine = { module = "com.github.ben-manes.caffeine:caffeine" }
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test" }
 springdoc-webflux-ui = { module = "org.springdoc:springdoc-openapi-starter-webflux-ui", version.ref = "springdoc" }
 

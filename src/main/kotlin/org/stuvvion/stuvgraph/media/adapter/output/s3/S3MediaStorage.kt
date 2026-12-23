@@ -3,15 +3,18 @@ package org.stuvvion.stuvgraph.media.adapter.output.s3
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.time.Duration
 import kotlinx.coroutines.future.await
 import org.stuvvion.stuvgraph.media.application.MediaStorage
 import org.stuvvion.stuvgraph.media.application.StoredObject
 import software.amazon.awssdk.core.async.AsyncRequestBody
+import software.amazon.awssdk.core.async.AsyncResponseTransformer
 import software.amazon.awssdk.services.s3.S3AsyncClient
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import software.amazon.awssdk.services.s3.model.S3Exception
@@ -48,6 +51,17 @@ class S3MediaStorage(private val client: S3AsyncClient?, private val presigner: 
         val req = PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).contentLength(bytes.size.toLong())
             .serverSideEncryption(ServerSideEncryption.AES256).build()
         client!!.putObject(req, AsyncRequestBody.fromBytes(bytes)).await()
+    }
+
+    override suspend fun download(key: String, target: Path) {
+        client!!.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build(), AsyncResponseTransformer.toFile<software.amazon.awssdk.services.s3.model.GetObjectResponse>(target)).await()
+    }
+
+    override suspend fun deletePrefix(prefix: String) {
+        do {
+            val page = client!!.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).build()).await()
+            page.contents().forEach { delete(it.key()) }
+        } while (page.isTruncated)
     }
 
     override suspend fun delete(key: String) {

@@ -55,7 +55,7 @@ class ContentController(private val content: ContentService, private val preview
 
     @PutMapping("/content-types/{apiId}")
     suspend fun updateType(auth: Authentication, @PathVariable apiId: String, @Valid @RequestBody body: UpdateContentTypeRequest) =
-        Document(ContentMapper.type(content.updateType(auth.projectContext(), apiId, body.name, body.description, body.fields, TypeSettingsCommand(body.meta, body.active, body.sortOrder))))
+        Document(ContentMapper.type(content.updateType(auth.projectContext(), apiId, body.name, body.description, body.fields, TypeSettingsCommand(body.meta, body.active, body.sortOrder, body.publicRead))))
 
     // ---- Entradas
     @GetMapping("/entries/{type}")

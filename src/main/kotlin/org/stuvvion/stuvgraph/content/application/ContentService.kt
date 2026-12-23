@@ -3,6 +3,7 @@ package org.stuvvion.stuvgraph.content.application
 import java.time.Clock
 import java.time.Instant
 import java.util.UUID
+import org.stuvvion.stuvgraph.access.application.ProjectRef
 import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.access.domain.Abilities
 import org.stuvvion.stuvgraph.access.domain.ProjectContext
@@ -32,7 +33,7 @@ data class CreateTypeCommand(
     val apiId: String, val name: String, val description: String? = null, val kind: ContentKind = ContentKind.COLLECTION,
     val fields: List<FieldDefinition> = emptyList(), val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0,
 )
-data class TypeSettingsCommand(val meta: Map<String, Any?>?, val active: Boolean?, val sortOrder: Int?)
+data class TypeSettingsCommand(val meta: Map<String, Any?>?, val active: Boolean?, val sortOrder: Int?, val publicRead: Boolean? = null)
 data class SaveEntryCommand(val slug: String?, val locale: String?, val values: Map<String, Any?>, val seo: Map<String, Any?>?, val expectedVersion: Int? = null)
 data class ListEntriesCommand(val status: EntryStatus?, val slug: String?, val search: String?, val sort: String?, val page: Int, val size: Int)
 
@@ -77,9 +78,10 @@ class ContentService(
         val type = types.findByApiId(ctx.projectId, apiId) ?: throw NotFoundException("content type $apiId")
         checkDefinitions(ctx.projectId, fields, selfApiId = apiId, selfKind = type.kind)
         val updated = types.updateFields(ctx.projectId, type.id, name, description, fields)
-        if (settings == null || (settings.meta == null && settings.active == null && settings.sortOrder == null)) return updated
+        if (settings == null || settings == TypeSettingsCommand(null, null, null)) return updated
+        if (settings.publicRead == true && type.kind == ContentKind.COMPONENT) throw InvalidInputException("a component cannot be public", mapOf("publicRead" to "not allowed"))
         settings.meta?.let(::checkMeta)
-        return types.updateSettings(ctx.projectId, type.id, settings.meta ?: type.meta, settings.active ?: type.active, settings.sortOrder ?: type.sortOrder)
+        return types.updateSettings(ctx.projectId, type.id, settings.meta ?: type.meta, settings.active ?: type.active, settings.sortOrder ?: type.sortOrder, settings.publicRead ?: type.publicRead)
     }
 
     /**
@@ -147,6 +149,18 @@ class ContentService(
         val entry = (if (id != null) entries.find(ctx.projectId, id) else entries.findBySlug(ctx.projectId, type.id, idOrSlug))
             ?.takeIf { it.contentTypeId == type.id }
         return entry?.takeIf { isVisible(ctx, it) } ?: throw NotFoundException("entry $idOrSlug")
+    }
+
+    /** Lectura sin credencial: solo tipos con `publicRead` y solo lo publicado. Un tipo privado responde igual que uno que no existe. */
+    suspend fun listPublic(project: ProjectRef, typeApiId: String, cmd: ListEntriesCommand): Page<Entry> =
+        listEntries(publicContext(project, typeApiId), typeApiId, cmd)
+
+    suspend fun getPublic(project: ProjectRef, typeApiId: String, idOrSlug: String): Entry =
+        getEntry(publicContext(project, typeApiId), typeApiId, idOrSlug)
+
+    private suspend fun publicContext(project: ProjectRef, typeApiId: String): ProjectContext {
+        if (types.findByApiId(project.id, typeApiId)?.takeIf { it.publicRead && it.active } == null) throw NotFoundException("content type $typeApiId")
+        return ProjectContext(project.id, project.organizationId, "public", setOf(Abilities.ENTRIES_READ), readOnly = true)
     }
 
     /** Lectura por id sin tipo (GraphQL `entry(id)`, referencias, IA). */

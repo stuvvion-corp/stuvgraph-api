@@ -16,7 +16,7 @@ interface ContentTypeRepository {
     suspend fun findById(projectId: UUID, id: UUID): ContentType?
     suspend fun insert(projectId: UUID, apiId: String, name: String, description: String?, kind: ContentKind, fields: List<FieldDefinition>, meta: Map<String, Any?> = emptyMap(), sortOrder: Int = 0): ContentType
     suspend fun updateFields(projectId: UUID, id: UUID, name: String, description: String?, fields: List<FieldDefinition>): ContentType
-    suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int): ContentType
+    suspend fun updateSettings(projectId: UUID, id: UUID, meta: Map<String, Any?>, active: Boolean, sortOrder: Int, publicRead: Boolean): ContentType
     /** Borra el tipo (sus entradas ya deben estar borradas). */
     suspend fun delete(projectId: UUID, id: UUID): Boolean
     /** Entradas vivas (no borradas) del tipo. */

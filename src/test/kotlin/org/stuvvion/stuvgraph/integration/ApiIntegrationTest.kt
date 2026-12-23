@@ -323,4 +323,29 @@ class ApiIntegrationTest {
         json("/api/v1/mcp", ownerKey, old, "Origin" to "https://atacante.test").expectStatus().isForbidden
         web.post().uri("/api/v1/mcp").contentType(MediaType.APPLICATION_JSON).bodyValue(old).exchange().expectStatus().isUnauthorized
     }
+
+    @Test fun `public content is cacheable, conditional and opt in`() {
+        val project = runBlocking { db.sql("SELECT id FROM projects WHERE slug = 'tres'").map { r, _ -> r.get("id", UUID::class.java)!! }.one().awaitSingle() }
+        val fields = listOf(mapOf("name" to "title", "type" to "TEXT", "required" to true))
+        web.post().uri("/api/v1/content-types").key(ownerKey).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("apiId" to "notice", "name" to "Aviso", "fields" to fields)).exchange().expectStatus().isCreated
+        val id = web.post().uri("/api/v1/entries/notice").key(ownerKey).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("slug" to "hola", "values" to mapOf("title" to "Hola"))).exchange().expectStatus().isCreated
+            .expectBody(Map::class.java).returnResult().responseBody!!.let { (it["data"] as Map<*, *>)["id"] as String }
+        web.post().uri("/api/v1/entries/notice/$id/publish").key(ownerKey).exchange().expectStatus().isOk
+
+        val url = "/api/v1/public/content/$project/notice/hola"
+        web.get().uri(url).exchange().expectStatus().isNotFound
+        web.put().uri("/api/v1/content-types/notice").key(ownerKey).contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(mapOf("name" to "Aviso", "fields" to fields, "publicRead" to true)).exchange()
+            .expectStatus().isOk.expectBody().jsonPath("$.data.attributes.publicRead").isEqualTo(true)
+
+        val etag = web.get().uri(url).header("Origin", "https://sitio.example").exchange().expectStatus().isOk
+            .expectHeader().valueEquals("Access-Control-Allow-Origin", "*")
+            .expectHeader().valueMatches("Cache-Control", ".*max-age=60.*public.*stale-while-revalidate=3600.*")
+            .expectBody().jsonPath("$.data.attributes.values.title").isEqualTo("Hola").returnResult().responseHeaders.eTag!!
+        web.get().uri(url).header("If-None-Match", etag).exchange().expectStatus().isNotModified
+        web.get().uri("/api/v1/public/content/$project/notice?locale=fr").exchange().expectStatus().isEqualTo(422)
+        web.post().uri(url).exchange().expectStatus().is4xxClientError
+    }
 }

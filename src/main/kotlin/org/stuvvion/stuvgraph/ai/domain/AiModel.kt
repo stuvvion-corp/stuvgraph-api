@@ -4,6 +4,18 @@ enum class AiOperation { GENERATE, REWRITE, TRANSLATE, SEO, ALT_TEXT, CONTENT_MO
 
 enum class RewriteStyle { SHORTEN, EXPAND, FORMAL, FRIENDLY, PERSUASIVE, FIX_GRAMMAR, SIMPLIFY }
 
+/** Formato del texto largo: los campos `RICH_TEXT` guardan HTML y los `MARKDOWN`, Markdown. */
+enum class TextFormat {
+    MARKDOWN, HTML;
+
+    companion object {
+        private val TAG = Regex("</?(p|h[1-6]|ul|ol|li|blockquote|pre|table|figure|div|strong|em|a|br|img)\\b[^>]*>", RegexOption.IGNORE_CASE)
+
+        /** Al reescribir se conserva el formato de entrada. */
+        fun of(text: String) = if (TAG.containsMatchIn(text)) HTML else MARKDOWN
+    }
+}
+
 data class Usage(val inputTokens: Int, val outputTokens: Int) {
     val total: Int get() = inputTokens + outputTokens
     operator fun plus(o: Usage) = Usage(inputTokens + o.inputTokens, outputTokens + o.outputTokens)

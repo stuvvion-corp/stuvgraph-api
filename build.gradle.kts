@@ -51,6 +51,7 @@ dependencies {
     implementation(libs.micrometer.prometheus)
     implementation(libs.jackson.kotlin)
     implementation(libs.kotlin.reflect)
+    implementation(libs.caffeine)
     implementation(libs.reactor.kotlin)
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.reactor)
