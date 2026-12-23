@@ -14,7 +14,7 @@ class ProjectAuthentication(val context: ProjectContext, val user: PanelUser? = 
 }
 
 /** Credencial sin resolver, tal como llega en la petición. */
-class PendingCredential(val bearer: String, val projectHeader: String?) : AbstractAuthenticationToken(emptyList()) {
+class PendingCredential(val bearer: String, val projectHeader: String?, val previewToken: String? = null) : AbstractAuthenticationToken(emptyList()) {
     override fun getCredentials(): Any = bearer
     override fun getPrincipal(): Any = "pending"
 }

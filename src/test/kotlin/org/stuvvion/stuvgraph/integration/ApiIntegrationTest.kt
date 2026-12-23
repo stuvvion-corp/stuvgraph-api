@@ -92,6 +92,9 @@ class ApiIntegrationTest {
     private val adminKey = "cms_live_" + "A".repeat(40)
     private val readerKey = "cms_live_" + "B".repeat(40)
     private val otherKey = "cms_live_" + "C".repeat(40)
+    /** Proyecto aparte para vista previa y MCP: sus eventos no llegan a los webhooks de las otras pruebas. */
+    private val ownerKey = "cms_live_" + "D".repeat(40)
+    private val siteKey = "cms_live_" + "E".repeat(40)
 
     @BeforeAll
     fun seed() = runBlocking {
@@ -99,6 +102,8 @@ class ApiIntegrationTest {
         val org = UUID.randomUUID()
         val p1 = insertProject(org, "uno"); val p2 = insertProject(UUID.randomUUID(), "dos")
         insertKey(p1, adminKey, arrayOf("*")); insertKey(p1, readerKey, arrayOf("entries:read", "content-types:read")); insertKey(p2, otherKey, arrayOf("*"))
+        val p3 = insertProject(UUID.randomUUID(), "tres")
+        insertKey(p3, ownerKey, arrayOf("*")); insertKey(p3, siteKey, arrayOf("entries:read", "content-types:read"))
     }
 
     private suspend fun insertProject(org: UUID, slug: String): UUID =
@@ -229,5 +234,93 @@ class ApiIntegrationTest {
         } finally {
             server.disposeNow()
         }
+    }
+
+    private fun json(path: String, key: String, body: Any, vararg headers: Pair<String, String>) =
+        web.post().uri(path).key(key).contentType(MediaType.APPLICATION_JSON).headers { h -> headers.forEach { (k, v) -> h.set(k, v) } }.bodyValue(body).exchange()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun draft(type: String, slug: String): String {
+        json("/api/v1/content-types", ownerKey, mapOf("apiId" to type, "name" to type, "fields" to listOf(
+            mapOf("name" to "title", "type" to "TEXT", "required" to true, "localized" to true), mapOf("name" to "body", "type" to "MARKDOWN", "localized" to true),
+        ))).expectStatus().isCreated
+        val r = json("/api/v1/entries/$type", ownerKey, mapOf("slug" to slug, "values" to mapOf("title" to "Borrador"))).expectStatus().isCreated.expectBody(Map::class.java).returnResult().responseBody!!
+        return (r["data"] as Map<String, Any?>)["id"] as String
+    }
+
+    @Test
+    fun `a preview token opens one draft to the site key, only in its project`() {
+        val id = draft("landing", "nueva")
+        json("/api/v1/entries/landing/$id/preview", siteKey, mapOf<String, Any>()).expectStatus().isForbidden
+        val token = (json("/api/v1/entries/landing/$id/preview", ownerKey, mapOf("locale" to "es")).expectStatus().isOk
+            .expectBody(Map::class.java).returnResult().responseBody!!["data"] as Map<*, *>)["token"] as String
+        fun get(path: String, key: String, preview: String?) = web.get().uri(path).key(key).headers { h -> preview?.let { h.set("X-Preview-Token", it) } }.exchange()
+
+        get("/api/v1/entries/landing/nueva", siteKey, null).expectStatus().isNotFound
+        get("/api/v1/entries/landing/nueva", siteKey, token).expectStatus().isOk.expectBody().jsonPath("$.data.attributes.status").isEqualTo("DRAFT")
+        get("/api/v1/entries/landing?filter[status]=published&filter[slug]=nueva", siteKey, token).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(1)
+        get("/api/v1/entries/landing?filter[slug]=nueva", siteKey, null).expectStatus().isOk.expectBody().jsonPath("$.data.length()").isEqualTo(0)
+        json("/graphql", siteKey, mapOf("query" to """{ entry(type: "landing", idOrSlug: "nueva") { status } }"""), "X-Preview-Token" to token)
+            .expectStatus().isOk.expectBody().jsonPath("$.data.entry.status").isEqualTo("DRAFT")
+        get("/api/v1/entries/landing/nueva", otherKey, token).expectStatus().isUnauthorized
+        get("/api/v1/entries/landing/nueva", siteKey, "x.y.z").expectStatus().isUnauthorized
+        web.get().uri("/api/v1/entries/landing/nueva").header("X-Preview-Token", token).exchange().expectStatus().isUnauthorized
+        // El token no sirve como credencial.
+        get("/api/v1/entries/landing/nueva", token, null).expectStatus().isUnauthorized
+
+        json("/graphql", ownerKey, mapOf("query" to """mutation { createEntryPreview(type: "landing", id: "$id") { token url expiresAt } }"""))
+            .expectStatus().isOk.expectBody().jsonPath("$.data.createEntryPreview.token").exists().jsonPath("$.data.createEntryPreview.url").isEmpty()
+    }
+
+    // ------------------------------------------------------------------ MCP
+    private fun mcp(key: String, method: String, params: Map<String, Any?> = emptyMap(), vararg override: Pair<String, String>): WebTestClient.ResponseSpec {
+        val meta = mapOf("io.modelcontextprotocol/protocolVersion" to "2026-07-28", "io.modelcontextprotocol/clientCapabilities" to emptyMap<String, Any>())
+        val headers = linkedMapOf("Accept" to "application/json, text/event-stream", "MCP-Protocol-Version" to "2026-07-28", "Mcp-Method" to method)
+        (params["name"] as? String)?.let { headers["Mcp-Name"] = it }
+        headers += override
+        return json("/api/v1/mcp", key, mapOf("jsonrpc" to "2.0", "id" to 1, "method" to method, "params" to params + ("_meta" to meta)), *headers.toList().toTypedArray())
+    }
+    private fun tool(key: String, name: String, vararg args: Pair<String, Any?>) = mcp(key, "tools/call", mapOf("name" to name, "arguments" to mapOf(*args))).expectStatus().isOk.expectBody()
+
+    @Test
+    fun `an assistant writes drafts over MCP with the permissions of its key`() {
+        val id = draft("news", "primera")
+        mcp(siteKey, "server/discover").expectStatus().isOk.expectBody()
+            .jsonPath("$.result.resultType").isEqualTo("complete").jsonPath("$.result.supportedVersions[0]").isEqualTo("2026-07-28").jsonPath("$.result.cacheScope").isEqualTo("private")
+        mcp(ownerKey, "tools/list").expectStatus().isOk.expectBody().jsonPath("$.result.tools.length()").isEqualTo(9)
+        mcp(siteKey, "tools/list").expectStatus().isOk.expectBody().jsonPath("$.result.tools[*].name")
+            .value<List<String>> { assertEquals(listOf("list_content_types", "get_content_type", "search_entries", "get_entry"), it) }
+
+        tool(ownerKey, "get_content_type", "type" to "news").jsonPath("$.result.structuredContent.fields[0].name").isEqualTo("title").jsonPath("$.result.isError").isEqualTo(false)
+        // Solo cambia lo enviado y sigue en borrador.
+        tool(ownerKey, "update_entry", "type" to "news", "id" to id, "values" to mapOf("body" to "Texto"))
+            .jsonPath("$.result.structuredContent.values.title").isEqualTo("Borrador").jsonPath("$.result.structuredContent.values.body").isEqualTo("Texto")
+            .jsonPath("$.result.structuredContent.status").isEqualTo("DRAFT")
+        tool(ownerKey, "create_entry", "type" to "news", "values" to mapOf("body" to "sin título"))
+            .jsonPath("$.result.isError").isEqualTo(true).jsonPath("$.result.content[0].text").value<String> { assertTrue("es.title: required" in it, it) }
+        tool(ownerKey, "search_entries", "type" to "news", "page" to "dos").jsonPath("$.result.isError").isEqualTo(true)
+        tool(siteKey, "search_entries", "type" to "news").jsonPath("$.result.structuredContent.total").isEqualTo(0)
+        // Herramienta no permitida a la clave = desconocida; otro proyecto no ve la entrada.
+        tool(siteKey, "publish_entry", "type" to "news", "id" to id).jsonPath("$.error.code").isEqualTo(-32602)
+        tool(otherKey, "get_entry", "type" to "news", "idOrSlug" to id).jsonPath("$.result.isError").isEqualTo(true)
+        tool(ownerKey, "publish_entry", "type" to "news", "id" to id).jsonPath("$.result.structuredContent.status").isEqualTo("PUBLISHED")
+        tool(siteKey, "search_entries", "type" to "news").jsonPath("$.result.structuredContent.entries[0].title").isEqualTo("Borrador")
+    }
+
+    @Test
+    fun `MCP follows the current revision and still serves clients that initialize`() {
+        mcp(ownerKey, "tools/list", emptyMap(), "Mcp-Method" to "tools/call").expectStatus().isBadRequest.expectBody().jsonPath("$.error.code").isEqualTo(-32020).jsonPath("$.id").isEqualTo(1)
+        mcp(ownerKey, "tools/list", emptyMap(), "MCP-Protocol-Version" to "2025-11-25").expectStatus().isBadRequest.expectBody().jsonPath("$.error.code").isEqualTo(-32020)
+        mcp(ownerKey, "resources/list").expectStatus().isNotFound.expectBody().jsonPath("$.error.code").isEqualTo(-32601)
+        val old = mapOf("jsonrpc" to "2.0", "id" to "a", "method" to "initialize", "params" to mapOf("protocolVersion" to "2025-06-18", "capabilities" to emptyMap<String, Any>()))
+        json("/api/v1/mcp", ownerKey, old).expectStatus().isOk.expectBody().jsonPath("$.result.protocolVersion").isEqualTo("2025-06-18").jsonPath("$.result.serverInfo.name").isEqualTo("stuvgraph")
+        json("/api/v1/mcp", ownerKey, mapOf("jsonrpc" to "2.0", "method" to "notifications/initialized")).expectStatus().isAccepted.expectBody().isEmpty
+        json("/api/v1/mcp", ownerKey, mapOf("jsonrpc" to "2.0", "id" to 2, "method" to "tools/list"), "MCP-Protocol-Version" to "2025-06-18")
+            .expectStatus().isOk.expectBody().jsonPath("$.result.tools.length()").isEqualTo(9).jsonPath("$.result.resultType").doesNotExist()
+        json("/api/v1/mcp", ownerKey, old, "MCP-Protocol-Version" to "1900-01-01").expectStatus().isBadRequest.expectBody().jsonPath("$.error.code").isEqualTo(-32022).jsonPath("$.error.data.supported[0]").isEqualTo("2026-07-28")
+        json("/api/v1/mcp", ownerKey, "no es json").expectStatus().isBadRequest.expectBody().jsonPath("$.error.code").isEqualTo(-32700)
+        web.get().uri("/api/v1/mcp").key(ownerKey).exchange().expectStatus().isEqualTo(405)
+        json("/api/v1/mcp", ownerKey, old, "Origin" to "https://atacante.test").expectStatus().isForbidden
+        web.post().uri("/api/v1/mcp").contentType(MediaType.APPLICATION_JSON).bodyValue(old).exchange().expectStatus().isUnauthorized
     }
 }

@@ -55,6 +55,7 @@ data class SaveEntryRequest(
 )
 
 data class PublishRequest(val at: Instant? = null)
+data class PreviewRequest(@field:Size(max = 10) val locale: String? = null)
 data class StatusRequest(val status: EntryStatus)
 
 object ContentMapper {

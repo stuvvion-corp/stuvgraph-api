@@ -79,6 +79,13 @@ type Query {
     aiCredits: AiCredits!
 }
 
+type EntryPreview {
+    token: String!
+    "Dirección del sitio, según el ajuste `preview_url`. Null si no está configurado."
+    url: String
+    expiresAt: String!
+}
+
 type Mutation {
     "Crea un tipo de contenido o un grupo de campos."
     createContentType(input: ContentTypeInput!): ContentType!
@@ -95,6 +102,8 @@ type Mutation {
     updateEntry(type: String!, id: ID!, values: JSON!, slug: String, seo: JSON, locale: String, version: Int): Entry!
     "Publica ahora, o programa la publicación si `at` es una fecha futura."
     publishEntry(id: ID!, at: String): Entry!
+    "Crea un enlace de una hora para ver la entrada sin publicarla. El sitio la lee enviando `token` en la cabecera `X-Preview-Token`."
+    createEntryPreview(type: String!, id: ID!, locale: String): EntryPreview!
     "Cambia el estado editorial."
     setEntryStatus(id: ID!, status: EntryStatus!): Entry!
     "Restaura una versión anterior como versión nueva."

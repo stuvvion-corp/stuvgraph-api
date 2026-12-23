@@ -13,12 +13,39 @@ Errores: `{code, message, errors?}` — `401`, `403 forbidden`, `402 plan_requir
 | `GET /entries/{type}/{id|slug}` | `entries:read` |
 | `POST /entries/{type}` · `PATCH /entries/{type}/{id}` (un idioma por petición vía `X-Locale`; `version` para control optimista) | `entries:create` · `entries:update` |
 | `POST /entries/{type}/{id}/publish` `{at?}` (programa si `at` es futuro) · `POST …/status` `{status}` | `entries:publish` |
+| `POST …/{id}/preview` `{locale?}` → `{token, url, expiresAt}` | `entries:read`+`drafts:read` |
 | `GET …/versions` · `POST …/versions/{n}/restore` | `entries:read`+`drafts:read` · `entries:update` |
 | `DELETE /entries/{type}/{id}` | `entries:delete` |
 | `POST /ai/generate` (`contentType` opcional → valores por campo), `POST /ai/generate/stream` (SSE), `/ai/rewrite`, `/ai/translate`, `/ai/seo`, `/ai/alt-text` (multipart `image`), `/ai/content-model` | `ai:use` + módulo `ai` del plan |
 | `GET /search?q=&type=&limit=` · `GET /entries/{type}/{id}/related` | `entries:read` + `ai:use` (búsqueda) |
 
 Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes": {contentType, slug, status, locale, values, seo, version, publishAt, publishedAt, createdAt, updatedAt}}}`. Listas: `data: [...]`, `meta.page {currentPage, perPage, total, lastPage}`. Página máx. 100.
+
+## Vista previa de borradores
+`POST /entries/{type}/{id}/preview` crea un token de una hora para UNA entrada. El sitio lo envía en `X-Preview-Token` junto a su clave de siempre (basta `entries:read`) y esa entrada aparece aunque no esté publicada, en REST y GraphQL, por id, por slug y en los listados. No sirve como credencial ni en otro proyecto; caducado o alterado responde `401`.
+
+`url` sale del ajuste `general.preview_url` del proyecto: una dirección `https` del sitio con `{token}` y, si se quieren, `{type}`, `{id}`, `{slug}` y `{locale}`. Ejemplo: `https://sitio.com/api/preview?token={token}&type={type}&slug={slug}&locale={locale}`. En el sitio, esa ruta debe:
+
+1. Pedir la entrada a la API con el token recibido. Si no responde `200`, no activar nada.
+2. Guardar el token en una cookie `HttpOnly`, `Secure` de una hora y redirigir a la página de la entrada (ruta construida por el sitio, nunca recibida por parámetro).
+3. Mientras exista la cookie, enviar `X-Preview-Token` y no usar caché. Ante un `401`, borrar la cookie.
+
+La vista previa muestra entradas sin publicar. Los cambios guardados en una entrada ya publicada son visibles al momento, sin borrador intermedio.
+
+## Asistentes de IA (MCP)
+Servidor [MCP](https://modelcontextprotocol.io) en `POST /mcp` (público: `https://cms.<dominio>/v2/mcp`), Streamable HTTP sin estado y con respuestas JSON. Admite la revisión `2026-07-28` y las que abren con `initialize` (`2025-11-25`, `2025-06-18`, `2025-03-26`). Se autentica con una clave API en `Authorization: Bearer`; no ofrece OAuth, así que solo sirve en clientes que permiten configurar esa cabecera.
+
+| Herramienta | Habilidad |
+|---|---|
+| `list_content_types`, `get_content_type` | `content-types:read` o `entries:read` |
+| `search_entries`, `get_entry` | `entries:read` (+ `drafts:read` para no publicadas) |
+| `semantic_search` | `entries:read` + `ai:use` (consume la cuota de IA) |
+| `create_entry` (siempre borrador) | `entries:create` |
+| `update_entry` (solo los campos enviados) | `entries:read` + `entries:update` |
+| `create_preview_link` | `entries:read` + `drafts:read` |
+| `publish_entry` | `entries:read` + `entries:publish` |
+
+Cada clave ve solo las herramientas que puede usar y no hay ninguna para borrar. Para que un asistente redacte sin publicar, dale una clave sin `entries:publish`; con `entries:update` sí puede cambiar entradas ya publicadas.
 
 ## Panel: sesión, proyectos y claves API
 Para el panel (`stuvgraph-app`), con JWT de cliente de Management. Si la organización aún no tiene proyectos y no se envía `X-Project-Id`, la sesión es "de organización": `/session` y `/projects` responden y el resto devuelve `403 no project context`.

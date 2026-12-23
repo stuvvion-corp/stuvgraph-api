@@ -31,6 +31,8 @@ data class EntryQuery(
     val sort: String = "-updatedAt",
     val page: Int = 1,
     val size: Int = 25,
+    /** Entrada en vista previa: entra en el resultado aunque su estado no esté en [statuses]. */
+    val alsoEntryId: UUID? = null,
 )
 
 data class Page<T>(val items: List<T>, val total: Long, val page: Int, val size: Int)

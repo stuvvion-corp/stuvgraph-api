@@ -136,7 +136,8 @@ class ContentService(
             else -> return Page(emptyList(), 0, cmd.page, cmd.size)
         }
         val size = cmd.size.coerceIn(1, MAX_PAGE_SIZE)
-        return entries.search(ctx.projectId, EntryQuery(type.id, statuses, cmd.slug, cmd.search?.take(200), cmd.sort ?: "-updatedAt", cmd.page.coerceAtLeast(1), size))
+        return entries.search(ctx.projectId, EntryQuery(type.id, statuses, cmd.slug, cmd.search?.take(200), cmd.sort ?: "-updatedAt", cmd.page.coerceAtLeast(1), size,
+            ctx.previewEntryId.takeIf { statuses != null && EntryStatus.PUBLISHED in statuses }))
     }
 
     suspend fun getEntry(ctx: ProjectContext, typeApiId: String, idOrSlug: String): Entry {
@@ -270,10 +271,10 @@ class ContentService(
 
     // ------------------------------------------------------------------ Reglas internas
 
-    /** Sin `drafts:read` solo se ve lo publicado (misma regla en REST, GraphQL, búsqueda e IA). null = todos. */
+    /** Sin `drafts:read` solo se ve lo publicado (misma regla en REST, GraphQL, búsqueda e IA), más la entrada en vista previa. null = todos. */
     fun visibleStatuses(ctx: ProjectContext): Set<EntryStatus>? = if (ctx.canReadDrafts) null else setOf(EntryStatus.PUBLISHED)
 
-    fun isVisible(ctx: ProjectContext, e: Entry) = visibleStatuses(ctx)?.contains(e.status) ?: true
+    fun isVisible(ctx: ProjectContext, e: Entry) = e.id == ctx.previewEntryId || visibleStatuses(ctx)?.contains(e.status) ?: true
 
     private suspend fun entryType(ctx: ProjectContext, apiId: String): ContentType {
         val type = types.findByApiId(ctx.projectId, apiId) ?: throw NotFoundException("content type $apiId")

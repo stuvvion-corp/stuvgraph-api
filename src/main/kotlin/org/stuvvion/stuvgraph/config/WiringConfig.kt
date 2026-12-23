@@ -11,6 +11,10 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.r2dbc.core.DatabaseClient
 import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.web.reactive.function.client.WebClient
+import org.stuvvion.stuvgraph.access.adapter.output.security.HmacPreviewTokens
+import org.stuvvion.stuvgraph.access.application.PreviewTokens
+import org.stuvvion.stuvgraph.content.application.PreviewService
+import org.stuvvion.stuvgraph.mcp.application.McpTools
 import org.stuvvion.stuvgraph.access.adapter.output.persistence.R2dbcApiKeyRepository
 import org.stuvvion.stuvgraph.access.adapter.output.persistence.R2dbcProjectRepository
 import org.stuvvion.stuvgraph.access.application.AccessService
@@ -135,6 +139,9 @@ class WiringConfig {
         @Value("\${stuvgraph.studio.session-ttl:PT8H}") ttl: Duration,
     ) = HmacStudioTokenIssuer(HmacStudioTokenIssuer.deriveKey(key), ttl, clock)
 
+    @Bean fun previewTokens(clock: Clock, @Value("\${stuvgraph.security.encryption-key:}") key: String): PreviewTokens =
+        HmacPreviewTokens(HmacStudioTokenIssuer.deriveKey(key, HmacStudioTokenIssuer.PREVIEW_LABEL), clock)
+
     @Bean fun studioSessionService(web: WebClient, tokens: ServiceTokenProvider, issuer: HmacStudioTokenIssuer) =
         StudioSessionService(ManagementLaunchCodeValidator(web) { force -> tokens.token(force) }, issuer)
 
@@ -164,6 +171,12 @@ class WiringConfig {
 
     @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock) =
         ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock)
+
+    @Bean fun previewService(content: ContentService, projects: ProjectRepository, tokens: PreviewTokens, settings: SettingsService) =
+        PreviewService(content, projects, tokens, { settings.value(it, "general", "preview_url") as? String })
+
+    /** Herramientas para asistentes de IA (MCP). */
+    @Bean fun mcpTools(content: ContentService, projects: ProjectRepository, previews: PreviewService, search: SemanticSearchService) = McpTools(content, projects, previews, search)
 
     // ---- IA (Amazon Bedrock)
     @Bean fun textModel(

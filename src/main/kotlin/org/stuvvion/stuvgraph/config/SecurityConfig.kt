@@ -41,7 +41,9 @@ import org.stuvvion.stuvgraph.access.adapter.input.web.PendingCredential
 import org.stuvvion.stuvgraph.access.adapter.input.web.ProjectAuthentication
 import org.stuvvion.stuvgraph.access.adapter.output.security.HmacStudioTokenIssuer
 import org.stuvvion.stuvgraph.access.application.AccessService
+import org.stuvvion.stuvgraph.access.application.PreviewTokens
 import org.stuvvion.stuvgraph.access.domain.PanelUser
+import org.stuvvion.stuvgraph.access.domain.ProjectContext
 import reactor.core.publisher.Mono
 
 /**
@@ -92,14 +94,21 @@ class SecurityConfig {
         http: ServerHttpSecurity,
         access: AccessService,
         decoder: ReactiveJwtDecoder,
+        previews: PreviewTokens,
         @Value("\${stuvgraph.cors.allowed-origins:}") origins: List<String>,
     ): SecurityWebFilterChain {
+        /** Un token de vista previa inválido, caducado o de otro proyecto rechaza la petición: el sitio debe salir del modo vista previa. */
+        fun ProjectContext.withPreview(token: String?): ProjectContext {
+            if (token.isNullOrBlank()) return this
+            val grant = previews.verify(token)?.takeIf { it.projectId == projectId } ?: throw BadCredentialsException("invalid preview token")
+            return copy(previewEntryId = grant.entryId)
+        }
         val manager = ReactiveAuthenticationManager { auth ->
             mono<Authentication> {
                 val pending = auth as PendingCredential
                 val token = pending.bearer
                 if (token.startsWith("cms_")) {
-                    ProjectAuthentication(access.fromApiKey(token) ?: throw BadCredentialsException("invalid credentials"))
+                    ProjectAuthentication((access.fromApiKey(token) ?: throw BadCredentialsException("invalid credentials")).withPreview(pending.previewToken))
                 } else {
                     val jwt = try { decoder.decode(token).awaitSingleOrNull() } catch (e: Exception) { null }
                         ?: throw BadCredentialsException("invalid token")
@@ -107,7 +116,7 @@ class SecurityConfig {
                     val project = pending.projectHeader?.let { runCatching { UUID.fromString(it) }.getOrNull() ?: throw BadCredentialsException("invalid project") }
                     val ctx = access.fromManagementUser(user.subject, user.organizationId, user.role, project)
                     when {
-                        ctx != null -> ProjectAuthentication(ctx, user)
+                        ctx != null -> ProjectAuthentication(ctx.withPreview(pending.previewToken), user)
                         // Organización sin proyectos todavía: sesión de organización (solo /api/v1/projects).
                         project == null -> OrganizationAuthentication(user)
                         else -> throw BadCredentialsException("invalid credentials")
@@ -119,14 +128,14 @@ class SecurityConfig {
             setServerAuthenticationConverter { ex ->
                 val header = ex.request.headers.getFirst(HttpHeaders.AUTHORIZATION)
                 if (header == null || !header.startsWith("Bearer ", ignoreCase = true)) Mono.empty()
-                else Mono.just(PendingCredential(header.substring(7).trim(), ex.request.headers.getFirst("X-Project-Id")))
+                else Mono.just(PendingCredential(header.substring(7).trim(), ex.request.headers.getFirst("X-Project-Id"), ex.request.headers.getFirst("X-Preview-Token")))
             }
             setAuthenticationFailureHandler(ServerAuthenticationEntryPointFailureHandler(HttpStatusServerEntryPoint(HttpStatus.UNAUTHORIZED)))
         }
         val cors = CorsConfiguration().apply {
             allowedOrigins = origins.filter { it.isNotBlank() }
             allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Locale", "X-Project-Id", "X-Correlation-Id")
+            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Locale", "X-Project-Id", "X-Preview-Token", "X-Correlation-Id")
             maxAge = 600
         }
         val source = UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/**", cors) }
