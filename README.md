@@ -23,5 +23,6 @@ La IA en local usa tus credenciales AWS (`AWS_PROFILE`) y la región `us-east-1`
 
 ## Documentación
 - [Arquitectura](docs/ARQUITECTURA.md) · [API REST y GraphQL](docs/API.md) · [IA y Amazon Bedrock](docs/IA.md) · [Migración y pendientes](docs/MIGRACION.md) · [Despliegue](docs/DESPLIEGUE.md)
+- [SDK de TypeScript](sdk/README.md) · [Plantillas Next.js y Nuxt](templates/README.md)
 
 Software propietario de STUVVION (ZXHUB S.A.S.).

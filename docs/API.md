@@ -30,7 +30,7 @@ Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes":
 2. Guardar el token en una cookie `HttpOnly`, `Secure` de una hora y redirigir a la página de la entrada (ruta construida por el sitio, nunca recibida por parámetro).
 3. Mientras exista la cookie, enviar `X-Preview-Token` y no usar caché. Ante un `401`, borrar la cookie.
 
-La vista previa muestra entradas sin publicar. Los cambios guardados en una entrada ya publicada son visibles al momento, sin borrador intermedio.
+La vista previa muestra entradas sin publicar y, en las publicadas, los cambios guardados que aún no han salido. Las plantillas de `templates/` ya hacen estos pasos.
 
 ## Asistentes de IA (MCP)
 Servidor [MCP](https://modelcontextprotocol.io) en `POST /mcp` (público: `https://cms.<dominio>/v2/mcp`), Streamable HTTP sin estado y con respuestas JSON. Admite la revisión `2026-07-28` y las que abren con `initialize` (`2025-11-25`, `2025-06-18`, `2025-03-26`). Se autentica con una clave API en `Authorization: Bearer`; no ofrece OAuth, así que solo sirve en clientes que permiten configurar esa cabecera.

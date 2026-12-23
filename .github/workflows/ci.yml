@@ -17,3 +17,13 @@ jobs:
         run: ./gradlew --no-daemon clean test integrationTest
       - name: Build image (linux/amd64, sin publicar) para detectar fallos del Dockerfile
         run: docker build --build-arg JAVA_VERSION=25 -t stuvgraph-api:ci .
+  sdk:
+    runs-on: ubuntu-24.04
+    defaults:
+      run: { working-directory: sdk }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm ci
+      - run: npm test

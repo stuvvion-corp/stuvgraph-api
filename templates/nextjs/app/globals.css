@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font: 1.0625rem/1.65 system-ui, sans-serif; }
+body { margin: 0; }
+header, main { max-width: 45rem; margin-inline: auto; padding: 1.5rem 1.25rem; }
+nav { display: flex; gap: 1.25rem; }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 2.25rem; }
+a { color: inherit; text-underline-offset: 0.2em; }
+img { display: block; width: 100%; height: auto; object-fit: cover; border-radius: 0.5rem; }
+.posts { display: grid; gap: 2rem; padding: 0; list-style: none; }
+.rich-text { overflow-wrap: break-word; }
+.notice { margin: 0; padding: 0.75rem 1.25rem; background: #fde68a; color: #1c1917; }
+[data-waiting] { visibility: hidden; }
+@media (scripting: none) { [data-waiting] { visibility: visible; } }
