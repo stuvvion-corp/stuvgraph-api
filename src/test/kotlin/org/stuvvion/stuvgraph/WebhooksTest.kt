@@ -34,6 +34,7 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookTarget
 import org.stuvvion.stuvgraph.webhooks.domain.DeliveryLog
 import org.stuvvion.stuvgraph.webhooks.domain.Webhook
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookEvents
+import org.stuvvion.stuvgraph.webhooks.domain.WebhookKind
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookSignature
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookUrlPolicy
 
@@ -41,8 +42,8 @@ class FakeWebhooks : WebhookRepository {
     val items = mutableMapOf<UUID, Pair<Webhook, String>>()
     override suspend fun list(projectId: UUID) = items.values.map { it.first }.filter { it.projectId == projectId }
     override suspend fun find(projectId: UUID, id: UUID) = items[id]?.first?.takeIf { it.projectId == projectId }
-    override suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String): Webhook {
-        val w = Webhook(UUID.randomUUID(), projectId, name, url, events, environment, true, Instant.EPOCH, Instant.EPOCH)
+    override suspend fun insert(projectId: UUID, name: String, url: String, events: Set<String>, environment: String, secretEnc: String, kind: WebhookKind): Webhook {
+        val w = Webhook(UUID.randomUUID(), projectId, name, url, events, environment, true, Instant.EPOCH, Instant.EPOCH, kind)
         items[w.id] = w to secretEnc; return w
     }
     override suspend fun update(projectId: UUID, id: UUID, name: String, url: String, events: Set<String>, active: Boolean): Webhook? {
@@ -53,7 +54,7 @@ class FakeWebhooks : WebhookRepository {
         (find(projectId, id) != null).also { if (it) items[id] = items[id]!!.first to secretEnc }
     override suspend fun delete(projectId: UUID, id: UUID) = (find(projectId, id) != null).also { if (it) items.remove(id) }
     override suspend fun activeOf(projectId: UUID) = list(projectId).filter { it.active }
-    override suspend fun target(id: UUID) = items[id]?.let { (w, s) -> WebhookTarget(w.url, w.environment, s, w.active) }
+    override suspend fun target(id: UUID) = items[id]?.let { (w, s) -> WebhookTarget(w.url, w.environment, s, w.active, w.kind) }
 }
 
 class FakeDeliveries : DeliveryRepository {
@@ -63,6 +64,9 @@ class FakeDeliveries : DeliveryRepository {
         if (rows.any { it.d.webhookId == webhookId && it.eventId == eventId }) return null
         val d = PendingDelivery(UUID.randomUUID(), webhookId, projectId, eventType, payload, 0, Instant.EPOCH)
         rows += Row(d, eventId); return d
+    }
+    override suspend fun enqueueOnce(webhookId: UUID, projectId: UUID, eventId: UUID, eventType: String, payload: Map<String, Any?>, delay: Duration) {
+        if (rows.none { it.d.webhookId == webhookId && it.attempts == 0 }) enqueue(webhookId, projectId, eventId, eventType, payload, null)
     }
     override suspend fun claim(limit: Int, lease: Duration) = rows.filter { !it.delivered && (it.attempts == 0 || it.retry != null) }.take(limit).map { it.d.copy(attempts = it.attempts) }
     override suspend fun succeeded(id: UUID, responseCode: Int) { rows.first { it.d.id == id }.apply { attempts++; delivered = true; code = responseCode } }
@@ -110,6 +114,28 @@ class WebhooksTest {
         assertFalse(WebhookEvents.matches(setOf("entry.created"), "entry.updated"))
         assertFailsWith<InvalidInputException> { WebhookEvents.validate(listOf("post.created")) }
         assertFailsWith<InvalidInputException> { WebhookEvents.validate(emptyList()) }
+    }
+
+    @Test fun `deploy hooks fire once per batch and only when the public site changes`() = runBlocking<Unit> {
+        service.create(admin, "Vercel", "https://api.vercel.com/v1/integrations/deploy/x", emptyList(), kind = WebhookKind.DEPLOY)
+        val fanout = WebhookFanoutHandler(repo, deliveries)
+        suspend fun event(type: String, live: Boolean) = fanout.handle(OutboxEvent(UUID.randomUUID(), project, type, mapOf("entryId" to "1", "contentType" to "post", "live" to live), 0))
+        event("entry.created", false); event("entry.updated", false); event("entry.deleted", false)
+        assertEquals(0, deliveries.rows.size)
+        event("entry.published", true); event("entry.updated", true); event("entry.published", true)
+        assertEquals(1, deliveries.rows.size)
+        dispatcher.dispatchOnce()
+        assertEquals("{}", String(sender.calls.single().body))
+        assertTrue(sender.calls.single().headers.keys.none { it.startsWith("X-") })
+        event("entry.unpublished", false)
+        assertEquals(2, deliveries.rows.size)
+    }
+
+    @Test fun `slack gets a readable message that cannot mention the channel`() = runBlocking<Unit> {
+        service.create(admin, "Equipo", "https://hooks.slack.com/services/x", listOf("entry.review_requested"), kind = WebhookKind.SLACK)
+        WebhookFanoutHandler(repo, deliveries).handle(OutboxEvent(UUID.randomUUID(), project, "entry.review_requested", mapOf("entryId" to "1", "contentType" to "post", "title" to "Hola <!channel> & más"), 0))
+        dispatcher.dispatchOnce()
+        assertEquals("""{"text":"Ready for review: *Hola &lt;!channel&gt; &amp; más* (post)"}""", String(sender.calls.single().body))
     }
 
     @Test fun `secrets are encrypted with a random iv and need the key`() {

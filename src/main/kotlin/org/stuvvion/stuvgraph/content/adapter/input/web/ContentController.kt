@@ -93,7 +93,7 @@ class ContentController(private val content: ContentService, private val preview
     suspend fun update(auth: Authentication, request: ServerHttpRequest, @PathVariable type: String, @PathVariable id: UUID, @Valid @RequestBody body: SaveEntryRequest): Document<*> {
         val p = project(auth)
         val locale = request.headers.getFirst("X-Locale") ?: p.defaultLocale
-        val e = content.updateEntry(auth.projectContext(), type, id, SaveEntryCommand(body.slug, locale, body.values, body.seo, body.version))
+        val e = content.updateEntry(auth.projectContext(), type, id, SaveEntryCommand(body.slug, locale, body.values, body.seo, body.version, body.pending))
         return Document(ContentMapper.entry(e, locale, p.defaultLocale))
     }
 
@@ -123,6 +123,14 @@ class ContentController(private val content: ContentService, private val preview
     @PostMapping("/entries/{type}/{id}/preview")
     suspend fun preview(auth: Authentication, @PathVariable type: String, @PathVariable id: UUID, @RequestBody(required = false) body: PreviewRequest?): Document<*> =
         Document(previews.create(auth.projectContext(), type, id.toString(), body?.locale))
+
+    /** Descarta los cambios pendientes de una entrada publicada. */
+    @DeleteMapping("/entries/{type}/{id}/pending")
+    suspend fun discardPending(auth: Authentication, @PathVariable type: String, @PathVariable id: UUID): Document<*> {
+        val p = project(auth)
+        content.getEntry(auth.projectContext(), type, id.toString())
+        return Document(ContentMapper.entry(content.discardPending(auth.projectContext(), id), p.defaultLocale, p.defaultLocale))
+    }
 
     @GetMapping("/entries/{type}/{id}/versions")
     suspend fun versions(auth: Authentication, @PathVariable type: String, @PathVariable id: UUID): Document<*> {

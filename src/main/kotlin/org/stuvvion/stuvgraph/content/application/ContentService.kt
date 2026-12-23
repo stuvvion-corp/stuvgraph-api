@@ -14,6 +14,7 @@ import org.stuvvion.stuvgraph.content.application.port.EntryQuery
 import org.stuvvion.stuvgraph.content.application.port.EntryRepository
 import org.stuvvion.stuvgraph.content.application.port.NewEntry
 import org.stuvvion.stuvgraph.content.application.port.Page
+import org.stuvvion.stuvgraph.content.application.port.PublishGate
 import org.stuvvion.stuvgraph.content.domain.ContentKind
 import org.stuvvion.stuvgraph.content.domain.BaseStructure
 import org.stuvvion.stuvgraph.content.domain.ContentType
@@ -34,7 +35,9 @@ data class CreateTypeCommand(
     val fields: List<FieldDefinition> = emptyList(), val meta: Map<String, Any?> = emptyMap(), val sortOrder: Int = 0,
 )
 data class TypeSettingsCommand(val meta: Map<String, Any?>?, val active: Boolean?, val sortOrder: Int?, val publicRead: Boolean? = null)
-data class SaveEntryCommand(val slug: String?, val locale: String?, val values: Map<String, Any?>, val seo: Map<String, Any?>?, val expectedVersion: Int? = null)
+data class SaveEntryCommand(val slug: String?, val locale: String?, val values: Map<String, Any?>, val seo: Map<String, Any?>?, val expectedVersion: Int? = null,
+    /** Sobre contenido publicado: guarda los cambios sin sacarlos; los lectores siguen viendo la versión publicada. */
+    val pending: Boolean = false)
 data class ListEntriesCommand(val status: EntryStatus?, val slug: String?, val search: String?, val sort: String?, val page: Int, val size: Int)
 
 /**
@@ -48,6 +51,7 @@ class ContentService(
     private val events: ContentEvents,
     private val limits: ContentLimits,
     private val clock: Clock,
+    private val gate: PublishGate = PublishGate.Open,
 ) {
     companion object { const val MAX_PAGE_SIZE = 100 }
 
@@ -138,8 +142,9 @@ class ContentService(
             else -> return Page(emptyList(), 0, cmd.page, cmd.size)
         }
         val size = cmd.size.coerceIn(1, MAX_PAGE_SIZE)
-        return entries.search(ctx.projectId, EntryQuery(type.id, statuses, cmd.slug, cmd.search?.take(200), cmd.sort ?: "-updatedAt", cmd.page.coerceAtLeast(1), size,
-            ctx.previewEntryId.takeIf { statuses != null && EntryStatus.PUBLISHED in statuses }))
+        val page = entries.search(ctx.projectId, EntryQuery(type.id, statuses, cmd.slug, cmd.search?.take(200), cmd.sort ?: "-updatedAt", cmd.page.coerceAtLeast(1), size,
+            ctx.previewEntryId.takeIf { statuses != null && EntryStatus.PUBLISHED in statuses }, liveOnly = !ctx.canReadDrafts))
+        return page.copy(items = asSeenBy(ctx, page.items))
     }
 
     suspend fun getEntry(ctx: ProjectContext, typeApiId: String, idOrSlug: String): Entry {
@@ -148,7 +153,7 @@ class ContentService(
         val id = runCatching { UUID.fromString(idOrSlug) }.getOrNull()
         val entry = (if (id != null) entries.find(ctx.projectId, id) else entries.findBySlug(ctx.projectId, type.id, idOrSlug))
             ?.takeIf { it.contentTypeId == type.id }
-        return entry?.takeIf { isVisible(ctx, it) } ?: throw NotFoundException("entry $idOrSlug")
+        return entry?.let { visible(ctx, listOf(it)).firstOrNull() } ?: throw NotFoundException("entry $idOrSlug")
     }
 
     /** Lectura sin credencial: solo tipos con `publicRead` y solo lo publicado. Un tipo privado responde igual que uno que no existe. */
@@ -166,13 +171,13 @@ class ContentService(
     /** Lectura por id sin tipo (GraphQL `entry(id)`, referencias, IA). */
     suspend fun getEntryById(ctx: ProjectContext, id: UUID): Entry {
         ctx.require(Abilities.ENTRIES_READ)
-        return entries.find(ctx.projectId, id)?.takeIf { isVisible(ctx, it) } ?: throw NotFoundException("entry $id")
+        return entries.find(ctx.projectId, id)?.let { visible(ctx, listOf(it)).firstOrNull() } ?: throw NotFoundException("entry $id")
     }
 
     /** Entradas referenciadas que el llamante puede ver, en el orden pedido. */
     suspend fun resolveReferences(ctx: ProjectContext, ids: List<UUID>): List<Entry> {
         if (ids.isEmpty()) return emptyList()
-        val found = entries.findMany(ctx.projectId, ids).filter { isVisible(ctx, it) }.associateBy { it.id }
+        val found = visible(ctx, entries.findMany(ctx.projectId, ids)).associateBy { it.id }
         return ids.mapNotNull { found[it] }
     }
 
@@ -196,7 +201,11 @@ class ContentService(
         return entry
     }
 
-    /** Guarda los valores de UN idioma (los demás idiomas no se tocan). Cada guardado crea una versión. */
+    /**
+     * Guarda los valores de UN idioma (los demás idiomas no se tocan). Cada guardado crea una versión.
+     * Si la entrada está publicada y el guardado es `pending` (o el proyecto exige aprobación), la versión publicada
+     * sigue siendo la que ven los lectores hasta que se publiquen los cambios.
+     */
     suspend fun updateEntry(ctx: ProjectContext, typeApiId: String, id: UUID, cmd: SaveEntryCommand): Entry {
         ctx.require(Abilities.ENTRIES_UPDATE)
         val type = entryType(ctx, typeApiId)
@@ -209,7 +218,14 @@ class ContentService(
         checkSlug(ctx.projectId, type, slug, current.id)
         // Editar contenido publicado no lo despublica; un borrador programado vuelve a borrador para revisarlo de nuevo.
         val status = if (current.status == EntryStatus.SCHEDULED) EntryStatus.DRAFT else current.status
-        val updated = entries.update(ctx.projectId, id, cmd.expectedVersion ?: current.version, slug, status, data, cmd.seo ?: current.seo, null, current.publishedAt, ctx.actor)
+        val live = if (status != EntryStatus.PUBLISHED) null
+            else current.liveVersion ?: current.version.takeIf { cmd.pending || gate.requiresApproval(ctx.projectId) }
+        if (live != null) {
+            // El slug decide la dirección pública y no forma parte de la versión: cambiarlo saldría al momento.
+            if (slug != current.slug) throw InvalidInputException("publish the pending changes before changing the slug", mapOf("slug" to "cannot change while there are unpublished changes"))
+            if (current.liveVersion == null) entries.snapshot(current) // las importadas pueden no tener aún su versión guardada
+        }
+        val updated = entries.update(ctx.projectId, id, cmd.expectedVersion ?: current.version, slug, status, data, cmd.seo ?: current.seo, null, current.publishedAt, ctx.actor, live)
             ?: throw ConflictException("entry was modified by someone else; reload and retry")
         if (locale == project.defaultLocale) entries.replaceReferences(ctx.projectId, id, SchemaValidator.references(type.fields, cmd.values))
         entries.snapshot(updated)
@@ -221,12 +237,16 @@ class ContentService(
     suspend fun publish(ctx: ProjectContext, id: UUID, at: Instant?): Entry {
         ctx.require(Abilities.ENTRIES_PUBLISH)
         val current = entries.find(ctx.projectId, id) ?: throw NotFoundException("entry $id")
+        gate.check(current)
         val now = clock.instant()
         val scheduled = at != null && at.isAfter(now)
+        // Programar cambios sobre algo publicado no lo retira: sigue en línea la versión publicada hasta la fecha.
+        val online = scheduled && current.hasPendingChanges
         val updated = entries.update(
             ctx.projectId, id, current.version, current.slug,
-            if (scheduled) EntryStatus.SCHEDULED else EntryStatus.PUBLISHED,
+            if (scheduled && !online) EntryStatus.SCHEDULED else EntryStatus.PUBLISHED,
             current.data, current.seo, if (scheduled) at else null, if (scheduled) current.publishedAt else now, ctx.actor,
+            if (online) current.liveVersion else null,
         ) ?: throw ConflictException("entry was modified by someone else; reload and retry")
         entries.snapshot(updated)
         events.entryChanged(updated, if (scheduled) "entry.scheduled" else "entry.published")
@@ -238,10 +258,29 @@ class ContentService(
         ctx.require(needed)
         if (status == EntryStatus.PUBLISHED || status == EntryStatus.SCHEDULED) return publish(ctx, id, null)
         val current = entries.find(ctx.projectId, id) ?: throw NotFoundException("entry $id")
+        // Con cambios pendientes ya se están revisando esos cambios; pasar la entrada a revisión la retiraría del sitio.
+        if (status == EntryStatus.IN_REVIEW && current.hasPendingChanges) return current
         val updated = entries.update(ctx.projectId, id, current.version, current.slug, status, current.data, current.seo, null, current.publishedAt, ctx.actor)
             ?: throw ConflictException("entry was modified by someone else; reload and retry")
         entries.snapshot(updated)
-        events.entryChanged(updated, if (status == EntryStatus.ARCHIVED) "entry.unpublished" else "entry.updated")
+        events.entryChanged(updated, if (current.status == EntryStatus.PUBLISHED || status == EntryStatus.ARCHIVED) "entry.unpublished" else "entry.updated")
+        if (status == EntryStatus.IN_REVIEW) events.entryChanged(updated, "entry.review_requested")
+        return updated
+    }
+
+    /** Descarta los cambios pendientes: la copia de trabajo vuelve a ser lo publicado. */
+    suspend fun discardPending(ctx: ProjectContext, id: UUID): Entry {
+        ctx.require(Abilities.ENTRIES_UPDATE)
+        val current = entries.find(ctx.projectId, id) ?: throw NotFoundException("entry $id")
+        val live = current.liveVersion?.let { entries.version(ctx.projectId, id, it) } ?: throw ConflictException("entry has no pending changes")
+        val updated = entries.update(ctx.projectId, id, current.version, current.slug, EntryStatus.PUBLISHED, live.data, live.seo, null, current.publishedAt, ctx.actor)
+            ?: throw ConflictException("entry was modified by someone else; reload and retry")
+        val defaultLocale = projects.find(ctx.projectId)?.defaultLocale
+        types.findById(ctx.projectId, updated.contentTypeId)?.let { t ->
+            entries.replaceReferences(ctx.projectId, id, SchemaValidator.references(t.fields, updated.data[defaultLocale].orEmpty()))
+        }
+        entries.snapshot(updated)
+        events.entryChanged(updated, "entry.updated")
         return updated
     }
 
@@ -251,12 +290,15 @@ class ContentService(
         return entries.versions(ctx.projectId, id)
     }
 
-    /** Restaura una versión anterior como borrador nuevo (no se reescribe el historial). */
+    /** Restaura una versión anterior como borrador nuevo (no se reescribe el historial). Si está publicada, como cambios pendientes: no se retira del sitio. */
     suspend fun restore(ctx: ProjectContext, id: UUID, version: Int): Entry {
         ctx.require(Abilities.ENTRIES_UPDATE)
         val current = entries.find(ctx.projectId, id) ?: throw NotFoundException("entry $id")
         val old = entries.version(ctx.projectId, id, version) ?: throw NotFoundException("version $version")
-        val updated = entries.update(ctx.projectId, id, current.version, current.slug, EntryStatus.DRAFT, old.data, old.seo, null, current.publishedAt, ctx.actor)
+        val online = current.status == EntryStatus.PUBLISHED
+        if (online && !current.hasPendingChanges) entries.snapshot(current)
+        val updated = entries.update(ctx.projectId, id, current.version, current.slug, if (online) EntryStatus.PUBLISHED else EntryStatus.DRAFT, old.data, old.seo, null, current.publishedAt, ctx.actor,
+            if (online) current.liveVersion ?: current.version else null)
             ?: throw ConflictException("entry was modified by someone else; reload and retry")
         entries.snapshot(updated)
         events.entryChanged(updated, "entry.updated")
@@ -275,6 +317,7 @@ class ContentService(
         val now = clock.instant()
         var done = 0
         for (e in entries.dueScheduled(now, limit)) {
+            // La aprobación se comprobó al programar, y cualquier edición posterior quita la programación.
             val updated = entries.update(e.projectId, e.id, e.version, e.slug, EntryStatus.PUBLISHED, e.data, e.seo, null, now, "scheduler") ?: continue
             entries.snapshot(updated)
             events.entryChanged(updated, "entry.published")
@@ -289,6 +332,26 @@ class ContentService(
     fun visibleStatuses(ctx: ProjectContext): Set<EntryStatus>? = if (ctx.canReadDrafts) null else setOf(EntryStatus.PUBLISHED)
 
     fun isVisible(ctx: ProjectContext, e: Entry) = e.id == ctx.previewEntryId || visibleStatuses(ctx)?.contains(e.status) ?: true
+
+    /** Las que el lector puede ver, con el contenido que le corresponde. */
+    private suspend fun visible(ctx: ProjectContext, found: List<Entry>) = asSeenBy(ctx, found.filter { isVisible(ctx, it) })
+
+    /** Sin `drafts:read`, una entrada con cambios pendientes se entrega como está publicada. La vista previa sí muestra los cambios. */
+    private suspend fun asSeenBy(ctx: ProjectContext, found: List<Entry>): List<Entry> =
+        if (ctx.canReadDrafts) found else published(ctx.projectId, found) { it.id != ctx.previewEntryId }
+
+    /** Sustituye los cambios pendientes por la versión publicada. También lo usa el índice semántico. */
+    suspend fun published(projectId: UUID, found: List<Entry>, applies: (Entry) -> Boolean = { true }): List<Entry> {
+        val pending = found.filter { it.liveVersion != null && applies(it) }
+        if (pending.isEmpty()) return found
+        val live = entries.versionsOf(projectId, pending.associate { it.id to it.liveVersion!! })
+        val ids = pending.map { it.id }.toSet()
+        return found.mapNotNull { e ->
+            if (e.id !in ids) e
+            // Sin su versión guardada no se entrega: nunca se enseñan cambios sin publicar.
+            else live[e.id]?.let { v -> e.copy(data = v.data, seo = v.seo, version = v.version, publishAt = null, updatedBy = v.author, updatedAt = v.createdAt, liveVersion = null) }
+        }
+    }
 
     private suspend fun entryType(ctx: ProjectContext, apiId: String): ContentType {
         val type = types.findByApiId(ctx.projectId, apiId) ?: throw NotFoundException("content type $apiId")

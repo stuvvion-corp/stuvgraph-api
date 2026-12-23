@@ -24,17 +24,20 @@ import org.stuvvion.stuvgraph.webhooks.application.WebhookService
 import org.stuvvion.stuvgraph.webhooks.domain.DeliveryLog
 import org.stuvvion.stuvgraph.webhooks.domain.Webhook
 import org.stuvvion.stuvgraph.webhooks.domain.WebhookEvents
+import org.stuvvion.stuvgraph.webhooks.domain.WebhookKind
 
 data class WebhookAttributes(
     val name: String, val url: String, val events: Set<String>, val environment: String, val active: Boolean,
-    val createdAt: Instant, val updatedAt: Instant, val secret: String? = null,
+    val createdAt: Instant, val updatedAt: Instant, val secret: String? = null, val kind: WebhookKind = WebhookKind.CUSTOM,
 )
 
 data class CreateWebhookRequest(
     @field:NotBlank @field:Size(max = 120) val name: String,
     @field:NotBlank @field:Size(max = 2048) val url: String,
-    @field:Size(min = 1, max = 20) val events: List<String> = emptyList(),
+    /** No hace falta con `kind: DEPLOY`. */
+    @field:Size(max = 20) val events: List<String> = emptyList(),
     val environment: String = "live",
+    val kind: WebhookKind = WebhookKind.CUSTOM,
 )
 
 data class UpdateWebhookRequest(
@@ -50,7 +53,7 @@ data class UpdateWebhookRequest(
 class WebhookController(private val service: WebhookService) {
 
     private fun res(w: Webhook, secret: String? = null) =
-        Resource("webhook", w.id.toString(), WebhookAttributes(w.name, w.url, w.events, w.environment, w.active, w.createdAt, w.updatedAt, secret))
+        Resource("webhook", w.id.toString(), WebhookAttributes(w.name, w.url, w.events, w.environment, w.active, w.createdAt, w.updatedAt, secret, w.kind))
 
     private fun res(d: DeliveryLog) = Resource("webhook-delivery", d.id.toString(), d)
 
@@ -65,7 +68,7 @@ class WebhookController(private val service: WebhookService) {
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
     suspend fun create(auth: Authentication, @Valid @RequestBody body: CreateWebhookRequest) =
-        service.create(auth.projectContext(), body.name, body.url, body.events, body.environment).let { Document(res(it.webhook, it.secret)) }
+        service.create(auth.projectContext(), body.name, body.url, body.events, body.environment, body.kind).let { Document(res(it.webhook, it.secret)) }
 
     @PatchMapping("/{id}")
     suspend fun update(auth: Authentication, @PathVariable id: UUID, @Valid @RequestBody body: UpdateWebhookRequest) =

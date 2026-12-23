@@ -10,6 +10,7 @@ import org.stuvvion.stuvgraph.ai.application.port.AiLedger
 import org.stuvvion.stuvgraph.ai.domain.AiOperation
 import org.stuvvion.stuvgraph.ai.domain.Usage
 import org.stuvvion.stuvgraph.content.application.ContentService
+import org.stuvvion.stuvgraph.editorial.application.ReleaseService
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
 import org.stuvvion.stuvgraph.outbox.application.OutboxEvent
@@ -42,6 +43,7 @@ class EmbeddingIndexHandler(
 class StuvgraphSchedulers(
     private val relay: OutboxRelay,
     private val content: ContentService,
+    private val releases: ReleaseService,
     private val ledger: AiLedger,
     private val usage: UsageReporter,
 ) {
@@ -52,6 +54,9 @@ class StuvgraphSchedulers(
 
     @Scheduled(fixedDelayString = "\${stuvgraph.scheduling.publish-delay-ms:30000}")
     fun publishScheduled() = runBlocking { runCatching { content.publishDue() }.onFailure { log.warn("scheduled publish: {}", it.javaClass.simpleName) } }
+
+    @Scheduled(fixedDelayString = "\${stuvgraph.scheduling.publish-delay-ms:30000}")
+    fun publishReleases() = runBlocking { runCatching { releases.publishDue() }.onFailure { log.warn("scheduled releases: {}", it.javaClass.simpleName) } }
 
     /** Uso de IA → Management (métrica ai.tokens). eventId = id de la generación: reintentar no duplica consumo. */
     @Scheduled(fixedDelayString = "\${stuvgraph.ai.usage-report-delay-ms:300000}")

@@ -54,7 +54,8 @@ class SemanticSearchService(
     }
 
     private suspend fun hydrate(ctx: ProjectContext, hits: List<Pair<UUID, Double>>): List<ScoredEntry> {
-        val byId = entries.findMany(ctx.projectId, hits.map { it.first }).filter { it.status == EntryStatus.PUBLISHED }.associateBy { it.id }
+        val found = entries.findMany(ctx.projectId, hits.map { it.first }).filter { it.status == EntryStatus.PUBLISHED }
+        val byId = content.published(ctx.projectId, found).associateBy { it.id }
         return hits.mapNotNull { (id, score) -> byId[id]?.let { ScoredEntry(it, score) } }
     }
 
@@ -63,7 +64,7 @@ class SemanticSearchService(
      * Devuelve los tokens consumidos para registrarlos contra la organización.
      */
     suspend fun index(projectId: UUID, entryId: UUID): Int {
-        val entry = entries.find(projectId, entryId)
+        val entry = entries.find(projectId, entryId)?.let { content.published(projectId, listOf(it)).firstOrNull() }
         if (entry == null || entry.status != EntryStatus.PUBLISHED) { store.delete(entryId); return 0 }
         val type = types.findById(projectId, entry.contentTypeId) ?: return 0
         val project = projects.find(projectId) ?: return 0

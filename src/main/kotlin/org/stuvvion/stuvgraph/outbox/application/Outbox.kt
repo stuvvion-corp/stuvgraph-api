@@ -6,6 +6,7 @@ import java.util.UUID
 import org.slf4j.LoggerFactory
 import org.stuvvion.stuvgraph.content.application.port.ContentEvents
 import org.stuvvion.stuvgraph.content.domain.Entry
+import org.stuvvion.stuvgraph.content.domain.EntryStatus
 
 data class OutboxEvent(val id: UUID, val projectId: UUID, val type: String, val payload: Map<String, Any?>, val attempts: Int)
 
@@ -25,7 +26,12 @@ fun interface OutboxHandler {
 /** Los cambios de contenido salen por el outbox (misma transacción lógica que el guardado; entrega al menos una vez). */
 class OutboxContentEvents(private val outbox: OutboxRepository) : ContentEvents {
     override suspend fun entryChanged(entry: Entry, event: String) {
-        outbox.enqueue(entry.projectId, event, mapOf("entryId" to entry.id.toString(), "contentType" to entry.contentTypeApiId, "version" to entry.version))
+        val title = entry.data.values.firstNotNullOfOrNull { v -> (v["title"] ?: v["name"]) as? String }
+        outbox.enqueue(entry.projectId, event, mapOf(
+            "entryId" to entry.id.toString(), "contentType" to entry.contentTypeApiId, "version" to entry.version, "title" to title,
+            // El cambio lo ve el público: está publicada y no son cambios pendientes.
+            "live" to (entry.status == EntryStatus.PUBLISHED && !entry.hasPendingChanges),
+        ))
     }
 }
 

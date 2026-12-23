@@ -7,6 +7,8 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import org.stuvvion.stuvgraph.access.domain.ProjectContext
+import org.stuvvion.stuvgraph.experiments.application.ExperimentRepository
+import org.stuvvion.stuvgraph.experiments.domain.VariantEvent
 import org.stuvvion.stuvgraph.observability.domain.PageStats
 import org.stuvvion.stuvgraph.observability.domain.Period
 import org.stuvvion.stuvgraph.observability.domain.RawEvent
@@ -43,6 +45,9 @@ fun interface SiteLimits { suspend fun checkCanCreateSite(organizationId: UUID) 
 
 class WebEventBuffer(repository: WebEventRepository, capacity: Int = 20_000) : WriteBuffer<WebEvent>("web events", capacity, repository::insert)
 
+/** Exposiciones y conversiones de las pruebas A/B. */
+class VariantEventBuffer(experiments: ExperimentRepository, capacity: Int = 20_000) : WriteBuffer<VariantEvent>("variant events", capacity, experiments::count)
+
 const val OBSERVABILITY_MANAGE = "observability:manage"
 
 enum class IngestResult { ACCEPTED, UNKNOWN_SITE, WRONG_ORIGIN, TOO_MANY }
@@ -50,6 +55,7 @@ enum class IngestResult { ACCEPTED, UNKNOWN_SITE, WRONG_ORIGIN, TOO_MANY }
 class WebAnalyticsService(
     private val sites: SiteRepository, private val events: WebEventRepository, private val buffer: WebEventBuffer, private val limits: SiteLimits,
     private val retention: Retention, private val clock: Clock, private val batchesPerMinute: Int = 600,
+    private val variants: VariantEventBuffer? = null,
 ) {
     private val random = SecureRandom()
 
@@ -110,7 +116,10 @@ class WebAnalyticsService(
         if (!site.accepts(originHost?.lowercase())) return IngestResult.WRONG_ORIGIN
         if (!allowed(site.id)) return IngestResult.TOO_MANY
         val now = clock.instant()
-        raw.take(MAX_EVENTS).forEach { e -> e.toEvent(site, now)?.let(buffer::record) }
+        raw.take(MAX_EVENTS).forEach { e ->
+            e.toEvent(site, now)?.let(buffer::record)
+            e.toVariantEvent(site)?.let { variants?.record(it) }
+        }
         return IngestResult.ACCEPTED
     }
 

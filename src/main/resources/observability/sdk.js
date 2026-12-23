@@ -1,4 +1,7 @@
-/* StuvGraph: visitas y Web Vitals. Sin cookies, sin almacenamiento y sin identificar a nadie. */
+/*
+ * StuvGraph: visitas, Web Vitals y pruebas A/B. Sin cookies y sin identificar a nadie. Solo si hay una prueba en marcha se
+ * guarda en el navegador qué variante tocó, para que el visitante vea siempre la misma.
+ */
 (function () {
     var script = document.currentScript;
     var key = script && script.getAttribute('data-site');
@@ -22,16 +25,69 @@
         }).catch(function () { });
     }
 
+    // Pruebas A/B. `experiment` es el `meta.experiment` que devuelve la lectura pública del contenido.
+    var PREFIX = 'stuvgraph:ab:', memory = {};
+    function load(id) { try { return JSON.parse(localStorage.getItem(PREFIX + id)) || memory[id]; } catch (e) { return memory[id]; } }
+    function save(id, state) { memory[id] = state; try { localStorage.setItem(PREFIX + id, JSON.stringify(state)); } catch (e) { } }
+    function known() {
+        var ids = Object.keys(memory);
+        try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf(PREFIX) === 0 && !memory[k.slice(PREFIX.length)]) ids.push(k.slice(PREFIX.length)); } } catch (e) { }
+        return ids;
+    }
+    function draw(variants) {
+        var total = variants.reduce(function (sum, v) { return sum + v.weight; }, 0), at = Math.random() * total;
+        for (var i = 0; i < variants.length; i++) { at -= variants[i].weight; if (at < 0) return variants[i]; }
+        return variants[0];
+    }
+    /** Cuenta que el visitante vio la variante. Una vez por visitante. */
+    function exposure(experiment, key) {
+        var state = load(experiment.id);
+        if (state && state.variant === key && state.seen) return;
+        save(experiment.id, { variant: key, goal: experiment.goal, seen: true });
+        push({ type: 'exposure', experiment: experiment.id, variant: key, path: location.pathname });
+    }
+    /** Cuenta el objetivo en las pruebas que el visitante vio: por nombre de evento, o de una prueba concreta por su id. */
+    function conversion(goal) {
+        known().forEach(function (id) {
+            var state = load(id);
+            if (!state || !state.seen || state.done || (id !== goal && !(state.goal && state.goal.type === 'EVENT' && state.goal.value === goal))) return;
+            convert(id, state);
+        });
+    }
+    function convert(id, state) {
+        state.done = true;
+        save(id, state);
+        push({ type: 'conversion', experiment: id, variant: state.variant, path: location.pathname });
+    }
+    function reached(path) {
+        known().forEach(function (id) {
+            var state = load(id);
+            if (state && state.seen && !state.done && state.goal && state.goal.type === 'PATH' && state.goal.value.replace(/\/+$/, '') === path.replace(/\/+$/, '')) convert(id, state);
+        });
+    }
+    /** Elige la variante del visitante (siempre la misma) y la cuenta como vista. */
+    function variant(experiment) {
+        var state = load(experiment.id);
+        var chosen = experiment.variants.filter(function (v) { return state && v.key === state.variant; })[0] || draw(experiment.variants);
+        exposure(experiment, chosen.key);
+        return chosen;
+    }
+    // Lo que la página pidió antes de cargar este script: window.stuvgraph = { q: [['conversion', 'compra']] }.
+    var waiting = (window.stuvgraph && window.stuvgraph.q) || [];
+    window.stuvgraph = { variant: variant, exposure: exposure, conversion: conversion, q: { push: function (call) { window.stuvgraph[call[0]].apply(null, call.slice(1)); } } };
+
     // Visitas: una vista inicia visita si llega desde otro dominio (o sin procedencia) y no es una recarga ni «atrás».
     var last;
     function host(url) { try { return new URL(url).hostname; } catch (e) { return ''; } }
     function view(first) {
         if (location.pathname === last) return;
         last = location.pathname;
+        reached(last);
         var from = host(document.referrer), nav = performance.getEntriesByType('navigation')[0];
         var entry = !!first && from !== location.hostname && (!nav || nav.type === 'navigate' || nav.type === 'prerender');
         push({ type: 'view', path: last, entry: entry, referrer: entry && from ? from : undefined });
     }
+    waiting.forEach(function (call) { window.stuvgraph.q.push(call); });
     view(true);
     ['pushState', 'replaceState'].forEach(function (name) {
         var original = history[name];

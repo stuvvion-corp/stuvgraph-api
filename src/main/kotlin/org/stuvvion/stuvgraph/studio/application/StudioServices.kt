@@ -16,6 +16,7 @@ import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 import org.stuvvion.stuvgraph.shared.domain.QuotaExceededException
 import org.stuvvion.stuvgraph.shared.domain.SecretCipher
+import org.stuvvion.stuvgraph.studio.domain.PluginRules
 import org.stuvvion.stuvgraph.studio.domain.SeoAnalyzer
 import org.stuvvion.stuvgraph.studio.domain.SeoInput
 import org.stuvvion.stuvgraph.studio.domain.SeoReport
@@ -36,6 +37,7 @@ class SettingsService(private val repo: SettingsRepository, private val cipher: 
     suspend fun update(ctx: ProjectContext, section: String, data: Map<String, Any?>): Map<String, Any?> {
         ctx.requireManage()
         val name = SettingsPolicy.section(section)
+        if (name == "plugins" && "items" in data) PluginRules.check(data["items"])
         val (public, secrets) = SettingsPolicy.split(data)
         val current = repo.find(ctx.projectId, name)
         val merged = (current?.data.orEmpty() + public)

@@ -90,19 +90,20 @@ class FakeEntries(private val clock: Clock, private val types: FakeTypes) : Entr
         val e = Entry(UUID.randomUUID(), projectId, entry.contentTypeId, type.apiId, entry.slug, entry.status, entry.data, entry.seo, 1, null, null, entry.actor, entry.actor, clock.instant(), clock.instant())
         items[e.id] = e; return e
     }
-    override suspend fun update(projectId: UUID, id: UUID, expectedVersion: Int, slug: String?, status: EntryStatus, data: LocalizedData, seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String): Entry? {
+    override suspend fun update(projectId: UUID, id: UUID, expectedVersion: Int, slug: String?, status: EntryStatus, data: LocalizedData, seo: Map<String, Any?>?, publishAt: Instant?, publishedAt: Instant?, actor: String, liveVersion: Int?): Entry? {
         val cur = find(projectId, id) ?: return null
         if (cur.version != expectedVersion) return null
-        val e = cur.copy(slug = slug, status = status, data = data, seo = seo, publishAt = publishAt, publishedAt = publishedAt, updatedBy = actor, version = cur.version + 1, updatedAt = clock.instant())
+        val e = cur.copy(slug = slug, status = status, data = data, seo = seo, publishAt = publishAt, publishedAt = publishedAt, updatedBy = actor, version = cur.version + 1, updatedAt = clock.instant(), liveVersion = liveVersion)
         items[id] = e; return e
     }
     override suspend fun softDelete(projectId: UUID, id: UUID) = (find(projectId, id) != null).also { if (it) deleted += id }
-    override suspend fun snapshot(entry: Entry) { history.getOrPut(entry.id) { mutableListOf() } += EntryVersion(entry.version, entry.status, entry.data, entry.seo, entry.updatedBy, clock.instant()) }
+    override suspend fun snapshot(entry: Entry) { if (history[entry.id]?.any { it.version == entry.version } != true) history.getOrPut(entry.id) { mutableListOf() } += EntryVersion(entry.version, entry.status, entry.data, entry.seo, entry.updatedBy, clock.instant()) }
     override suspend fun versions(projectId: UUID, id: UUID) = history[id].orEmpty().sortedByDescending { it.version }
     override suspend fun version(projectId: UUID, id: UUID, version: Int) = history[id]?.firstOrNull { it.version == version }
+    override suspend fun versionsOf(projectId: UUID, wanted: Map<UUID, Int>) = wanted.mapNotNull { (id, v) -> version(projectId, id, v)?.let { id to it } }.toMap()
     override suspend fun replaceReferences(projectId: UUID, entryId: UUID, refs: Map<String, List<UUID>>) { this.refs[entryId] = refs }
     override suspend fun countExisting(projectId: UUID, ids: Collection<UUID>, contentTypeIds: Collection<UUID>) = live(projectId).count { it.id in ids && it.contentTypeId in contentTypeIds }
-    override suspend fun dueScheduled(now: Instant, limit: Int) = items.values.filter { it.id !in deleted && it.status == EntryStatus.SCHEDULED && it.publishAt?.isAfter(now) == false }.take(limit)
+    override suspend fun dueScheduled(now: Instant, limit: Int) = items.values.filter { it.id !in deleted && (it.status == EntryStatus.SCHEDULED || it.hasPendingChanges) && it.publishAt?.isAfter(now) == false }.take(limit)
 }
 
 class RecordingEvents : ContentEvents {

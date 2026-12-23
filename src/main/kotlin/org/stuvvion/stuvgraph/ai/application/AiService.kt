@@ -12,6 +12,7 @@ import org.stuvvion.stuvgraph.ai.application.port.AiLedger
 import org.stuvvion.stuvgraph.ai.application.port.TextModel
 import org.stuvvion.stuvgraph.ai.domain.AiDraft
 import org.stuvvion.stuvgraph.ai.domain.AiOperation
+import org.stuvvion.stuvgraph.ai.domain.GenerationPlan
 import org.stuvvion.stuvgraph.ai.domain.ImageInput
 import org.stuvvion.stuvgraph.ai.domain.Prompts
 import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
@@ -35,7 +36,7 @@ import tools.jackson.core.type.TypeReference
 
 data class Credits(val planCap: Long?, val usedThisMonth: Long, val creditBalance: Long, val overageMode: String)
 
-data class AiLimits(val maxInputChars: Int = 20_000, val maxOutputTokens: Int = 2_000, val visionMonthlyLimit: Int = 30)
+data class AiLimits(val maxInputChars: Int = 20_000, val maxOutputTokens: Int = 2_000, val maxPageTokens: Int = 5_000, val visionMonthlyLimit: Int = 30)
 
 /**
  * IA de contenido sobre Amazon Bedrock. Reglas comunes a todas las operaciones:
@@ -77,22 +78,23 @@ class AiService(
         }
     }
 
-    /** Propone valores para los campos de texto de un tipo de contenido a partir de un brief. */
+    /**
+     * Propone valores para un tipo de contenido a partir de un brief: sus campos de texto y, si admite bloques, la página
+     * entera montada con los componentes del proyecto. Lo que no encaja con el esquema se descarta.
+     */
     suspend fun generateEntry(ctx: ProjectContext, typeApiId: String, brief: String, locale: String, tone: String?): AiDraft<Map<String, Any?>> {
         val type = content.getType(ctx, typeApiId)
-        val writable = type.fields.filter { it.type in TEXT_TYPES || it.type == FieldType.ENUM }
-        if (writable.isEmpty()) throw InvalidInputException("content type $typeApiId has no text fields")
-        val spec = writable.joinToString("; ") { f ->
-            val extra = when {
-                f.type == FieldType.ENUM -> " (uno de ${f.validation?.options})"
-                f.validation?.maxLength != null -> " (máx. ${f.validation.maxLength} caracteres)"
-                else -> ""
-            }
-            "\"${f.name}\": ${f.type.name.lowercase()} — ${f.label}$extra"
+        val plan = GenerationPlan(type, content.listTypes(ctx))
+        if (plan.isEmpty) throw InvalidInputException("content type $typeApiId has no text fields")
+        val request = TextRequest(Prompts.generateFields(locale, tone, plan.spec), Prompts.wrap(input(brief)), if (plan.hasBlocks) limits.maxPageTokens else limits.maxOutputTokens, 0.7)
+        // Una página es un JSON largo: los modelos pequeños lo dejan a veces mal cerrado, así que se reintenta una vez.
+        repeat(if (plan.hasBlocks) 2 else 1) { attempt ->
+            val (r, id) = run(ctx, AiOperation.GENERATE, request)
+            val values = runCatching { json.read(extractJson(r.text), object : TypeReference<Map<String, Any?>>() {}) }.getOrNull()?.let(plan::fit).orEmpty()
+            if (values.isNotEmpty()) return AiDraft(values, r.usage, r.model, id)
+            log.warn("AI entry rejected attempt={} model={} type={}", attempt + 1, r.model, typeApiId)
         }
-        val (r, id) = run(ctx, AiOperation.GENERATE, TextRequest(Prompts.generateFields(locale, tone, spec), Prompts.wrap(input(brief)), limits.maxOutputTokens, 0.7))
-        val values = parseObject(r.text).filterKeys { k -> writable.any { it.name == k } }
-        return AiDraft(values, r.usage, r.model, id)
+        throw UpstreamUnavailableException("model returned invalid JSON; try again")
     }
 
     /** Conserva el formato de entrada (HTML o Markdown). */

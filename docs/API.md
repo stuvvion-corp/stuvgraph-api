@@ -74,18 +74,84 @@ Habilidad `webhooks:manage` (roles OWNER/ADMIN o clave con `*`).
 
 | Método | Ruta | Qué hace |
 |---|---|---|
-| GET | `/webhooks/events` | Catálogo de eventos (`entry.created`, `entry.updated`, `entry.deleted`, `entry.published`, `entry.unpublished`, `entry.scheduled`, `media.uploaded`, `media.deleted`; grupos `entry.*`, `media.*`, `*`) |
-| GET/POST | `/webhooks` | Listar / crear (`name`, `url` https, `events`, `environment`). La respuesta de crear incluye `secret` **una sola vez** |
+| GET | `/webhooks/events` | Catálogo de eventos (`entry.created`, `entry.updated`, `entry.deleted`, `entry.published`, `entry.unpublished`, `entry.scheduled`, `entry.review_requested`, `media.uploaded`, `media.deleted`; grupos `entry.*`, `media.*`, `*`) |
+| GET/POST | `/webhooks` | Listar / crear (`name`, `url` https, `events`, `environment`, `kind`). La respuesta de crear incluye `secret` **una sola vez** |
 | GET/PATCH/DELETE | `/webhooks/{id}` | Ver / cambiar `name`, `url`, `events`, `active` / borrar |
 | POST | `/webhooks/{id}/rotate-secret` | Nuevo secreto (se muestra una vez) |
 | POST | `/webhooks/{id}/test` | Envía `webhook.test` ahora y devuelve el resultado |
 | GET | `/webhooks/{id}/deliveries` | Últimas entregas (intentos, código, error, próximo intento) |
+
+| `kind` | Qué recibe la URL |
+|---|---|
+| `CUSTOM` (por defecto) | El evento firmado, como se describe abajo |
+| `DEPLOY` | Un aviso vacío para Vercel, Netlify y similares, solo cuando cambia lo que ve el público. No necesita `events`. Los cambios seguidos se agrupan en un aviso (20 s) |
+| `SLACK` | `{"text": "Published: *Título* (post)"}`. También vale para Mattermost |
 
 Entrega: `POST` JSON `{"id","event","environment","payload":{"id","type","attributes"},"sent_at"}`, 10 s de timeout, 2xx = entregado.
 Cabeceras compatibles con el CMS PHP: `X-CMS-Signature` (HMAC-SHA256 hex del cuerpo con el secreto), `X-CMS-Event`, `X-CMS-Delivery`, `X-CMS-Environment`.
 Nueva: `X-Stuvgraph-Signature: t=<epoch>,v1=<hex HMAC(secret, "<t>." + cuerpo)>` para rechazar repeticiones.
 Reintentos (el PHP no tenía): 30 s, 1 min, 2 min… hasta 1 h, 8 intentos. Una entrega por (webhook, evento): `X-CMS-Delivery` sirve para deduplicar.
 Seguridad: solo `https`; se rechazan destinos internos (localhost, redes privadas, 169.254.169.254, CGNAT) también cuando un nombre público resuelve a una IP interna; no se siguen redirecciones. El secreto se guarda cifrado (AES-256-GCM, `STUVGRAPH_ENCRYPTION_KEY`).
+
+## Trabajo editorial
+
+### Cambios sin publicar
+Guardar con `"pending": true` una entrada publicada (`PATCH /entries/{type}/{id}`) deja en línea la versión publicada; la entrada devuelve `pendingChanges: true` a quien puede leer borradores. `POST …/publish` los saca (con `at`, en esa fecha) y `DELETE …/pending` los descarta. Mientras los haya, el slug no se puede cambiar. Restaurar una versión de algo publicado también queda sin publicar.
+
+### Etapas de aprobación
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET/PUT | `/workflow` | `{stages: [{key, name, role: EDITOR\|ADMIN\|OWNER}], selfApproval}`. Hasta 5 etapas; sin ellas se publica directamente. Solo `OWNER`/`ADMIN` las cambia |
+| GET | `/entries/{type}/{id}/approvals` | Etapas, quién aprobó cada una, si se puede publicar y si la persona puede decidir (`blockedReason` si no) |
+| POST | `/entries/{type}/{id}/approvals` | `{decision: APPROVED\|REJECTED, version, note}`. `note` es obligatoria al rechazar |
+
+Con etapas, publicar sin todas las aprobaciones responde `409` por cualquier vía (panel, clave API, GraphQL, MCP y grupos). La aprobación vale para una versión: guardar de nuevo obliga a aprobar otra vez. Una clave API no puede aprobar.
+
+### Publicaciones en grupo
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET/POST | `/releases` | Listar / crear `{name, description}` |
+| GET/PATCH/DELETE | `/releases/{id}` | Ver con sus entradas (`problem` dice qué impide publicar cada una) / renombrar / borrar |
+| POST | `/releases/{id}/entries` | `{entryId, action: PUBLISH\|UNPUBLISH}` |
+| DELETE | `/releases/{id}/entries/{entryId}` | Quitar del grupo |
+| POST | `/releases/{id}/publish` | Ahora, o en `{at}`. Salen todas o ninguna |
+| POST | `/releases/{id}/unschedule` | Cancelar la fecha |
+
+### Comentarios
+`GET/POST /entries/{type}/{id}/comments` (`{body, field?, parentId?}`), `PATCH /comments/{id}` (`{body?, resolved?}`) y `DELETE /comments/{id}`. Cada persona edita los suyos.
+
+## Pruebas A/B `/api/v1/experiments`
+Una prueba compara la entrada publicada con hasta 4 variantes que cambian algunos de sus campos.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET/POST | `/experiments` | Listar / crear `{entryId, name, variants: [{key, name, weight, values: {es: {title: "…"}}}], goal: {type: PATH\|EVENT, value}}`. La primera variante es el original, sin `values` |
+| GET/PUT/DELETE | `/experiments/{id}` | Ver con resultados / editar antes de iniciar / borrar |
+| POST | `/experiments/{id}/start` · `/stop` | Iniciar / terminar. Con `{winner}`, sus cambios quedan en la entrada sin publicar |
+
+`leader` solo aparece con 100 visitas por variante y una confianza del 95 %. Mientras corre, `GET /public/content/{projectId}/{type}/{idOrSlug}` devuelve las variantes en `meta.experiment`, y el sitio elige una con el script de observabilidad:
+
+```js
+const experiment = respuesta.meta?.experiment
+if (experiment) {
+  const variant = stuvgraph.variant(experiment)      // siempre la misma para cada visitante
+  Object.assign(respuesta.data.attributes.values, variant.values)
+  stuvgraph.exposure(experiment, variant.key)        // cuando se muestra
+}
+stuvgraph.conversion('compra')                       // objetivos EVENT; los PATH se miden solos
+```
+
+## Trabajos de IA en lote `/api/v1/ai/jobs`
+Ver `docs/IA.md`. Las propuestas no tocan el contenido hasta que alguien las aplica.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET/POST | `/ai/jobs` | Listar / iniciar `{kind: TRANSLATE\|SEO, contentType, locale, onlyMissing}`. Hasta 200 entradas |
+| GET/DELETE | `/ai/jobs/{id}` | Ver con el antes y el después de cada campo / cancelar |
+| POST | `/ai/jobs/{id}/apply` · `/discard` · `/retry` | `{entryIds?, pending}`. Con `pending: true` (por defecto) lo ya publicado no cambia hasta publicarlo |
+
+## Plugins del editor
+La sección de ajustes `plugins` guarda `items: [{slug, name, url, description, is_active}]` (máximo 20; `url` https, o `http://localhost` mientras se desarrolla). Studio abre cada uno en un marco aislado junto al editor y le habla con `postMessage`; el protocolo está en el README de `stuvgraph-app`.
 
 ## Lectura pública `/api/v1/public/content/{projectId}`
 Lo publicado de los tipos con `publicRead` se lee **sin clave API**, desde cualquier origen. Se activa por tipo: `PUT /content-types/{apiId}` con `publicRead: true` (o en el panel, Settings › API › Public content). Por defecto ningún tipo es público, y uno que no lo es responde 404.
@@ -153,7 +219,7 @@ Se añade el sitio (habilidad `observability:manage`) y se pega el script en su 
 | POST | `/public/observability/events` | **Sin credencial**: lo llama el script. `202`; `401` clave desconocida; `403` otro dominio; `413` más de 64 KB; `429` más de 600 envíos por minuto y sitio |
 
 - Una **visita** es una vista que llega desde otro dominio o sin procedencia. No se cuentan visitantes únicos: haría falta identificarlos.
-- Sin cookies ni almacenamiento en el navegador. No se guardan IP, navegador ni cadena de consulta; de la procedencia, solo el dominio.
+- Sin cookies. Solo si el sitio tiene pruebas A/B en marcha guarda en `localStorage` qué variante le tocó a cada visitante (`stuvgraph:ab:<id>`). No se guardan IP, navegador ni cadena de consulta; de la procedencia, solo el dominio.
 - Solo se aceptan envíos desde el dominio registrado y sus subdominios. Si el sitio usa `Content-Security-Policy`, debe permitir el dominio de la API en `script-src` y `connect-src`.
 
 ## GraphQL `/graphql`

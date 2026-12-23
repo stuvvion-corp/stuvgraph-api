@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.r2dbc.core.DatabaseClient
 import org.springframework.scheduling.annotation.EnableScheduling
+import org.springframework.transaction.reactive.TransactionalOperator
 import org.springframework.web.reactive.function.client.WebClient
 import org.stuvvion.stuvgraph.access.adapter.output.security.HmacPreviewTokens
 import org.stuvvion.stuvgraph.access.application.PreviewTokens
@@ -22,8 +23,11 @@ import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockEmbedder
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.BedrockTextModel
 import org.stuvvion.stuvgraph.ai.adapter.output.bedrock.RoutingTextModel
+import org.stuvvion.stuvgraph.ai.adapter.input.scheduler.AiJobScheduler
+import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcAiJobRepository
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcAiLedger
 import org.stuvvion.stuvgraph.ai.adapter.output.persistence.R2dbcEmbeddingStore
+import org.stuvvion.stuvgraph.ai.application.AiBatchService
 import org.stuvvion.stuvgraph.ai.application.AiLimits
 import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.application.SemanticSearchService
@@ -43,12 +47,24 @@ import org.stuvvion.stuvgraph.access.application.StudioSessionService
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementEntitlementSource
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ManagementUsageReporter
 import org.stuvvion.stuvgraph.entitlements.adapter.output.management.ServiceTokenProvider
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcCommentRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcReleaseRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.R2dbcWorkflowRepository
+import org.stuvvion.stuvgraph.editorial.adapter.output.persistence.ReactiveUnitOfWork
+import org.stuvvion.stuvgraph.editorial.application.ApprovalGate
+import org.stuvvion.stuvgraph.editorial.application.ApprovalService
+import org.stuvvion.stuvgraph.editorial.application.CommentService
+import org.stuvvion.stuvgraph.editorial.application.ReleaseService
+import org.stuvvion.stuvgraph.editorial.application.port.WorkflowRepository
 import org.stuvvion.stuvgraph.entitlements.api.EntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.api.OrgEntitlements
 import org.stuvvion.stuvgraph.entitlements.api.UsageReporter
 import org.stuvvion.stuvgraph.entitlements.application.CachedEntitlementsGate
 import org.stuvvion.stuvgraph.entitlements.application.EntitlementSource
 import org.stuvvion.stuvgraph.entitlements.application.PlanLimits
+import org.stuvvion.stuvgraph.experiments.adapter.output.persistence.R2dbcExperimentRepository
+import org.stuvvion.stuvgraph.experiments.application.ExperimentRepository
+import org.stuvvion.stuvgraph.experiments.application.ExperimentService
 import org.stuvvion.stuvgraph.observability.adapter.input.scheduler.ObservabilityScheduler
 import org.stuvvion.stuvgraph.observability.adapter.input.web.RequestLogFilter
 import org.stuvvion.stuvgraph.observability.adapter.output.persistence.R2dbcRequestLogRepository
@@ -59,6 +75,7 @@ import org.stuvvion.stuvgraph.observability.application.RequestLogBuffer
 import org.stuvvion.stuvgraph.observability.application.RequestLogRepository
 import org.stuvvion.stuvgraph.observability.application.Retention
 import org.stuvvion.stuvgraph.observability.application.SiteRepository
+import org.stuvvion.stuvgraph.observability.application.VariantEventBuffer
 import org.stuvvion.stuvgraph.observability.application.WebAnalyticsService
 import org.stuvvion.stuvgraph.observability.application.WebEventBuffer
 import org.stuvvion.stuvgraph.observability.application.WebEventRepository
@@ -170,8 +187,15 @@ class WiringConfig {
     @Bean fun entryRepository(db: DatabaseClient): EntryRepository = R2dbcEntryRepository(db)
     @Bean fun outboxRepository(db: DatabaseClient): OutboxRepository = R2dbcOutboxRepository(db)
 
-    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock) =
-        ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock)
+    @Bean fun contentService(types: ContentTypeRepository, entries: EntryRepository, projects: ProjectRepository, outbox: OutboxRepository, limits: PlanLimits, clock: Clock, workflows: WorkflowRepository) =
+        ContentService(types, entries, projects, OutboxContentEvents(outbox), limits, clock, ApprovalGate(workflows))
+
+    // ---- Trabajo editorial: aprobaciones, publicaciones en grupo y comentarios
+    @Bean fun workflowRepository(db: DatabaseClient): WorkflowRepository = R2dbcWorkflowRepository(db)
+    @Bean fun approvalService(workflows: WorkflowRepository, content: ContentService) = ApprovalService(workflows, content)
+    @Bean fun releaseService(db: DatabaseClient, content: ContentService, projects: ProjectRepository, workflows: WorkflowRepository, tx: TransactionalOperator, clock: Clock) =
+        ReleaseService(R2dbcReleaseRepository(db), content, projects, ApprovalGate(workflows), ReactiveUnitOfWork(tx), clock)
+    @Bean fun commentService(db: DatabaseClient, content: ContentService) = CommentService(R2dbcCommentRepository(db), content)
 
     @Bean fun previewService(content: ContentService, projects: ProjectRepository, tokens: PreviewTokens, settings: SettingsService) =
         PreviewService(content, projects, tokens, { settings.value(it, "general", "preview_url") as? String })
@@ -197,6 +221,9 @@ class WiringConfig {
                         @Value("\${stuvgraph.ai.max-output-tokens:2000}") maxOut: Int,
                         @Value("\${stuvgraph.ai.vision-monthly-limit:30}") visionLimit: Int) =
         AiService(model, ledger, gate, content, clock, AiLimits(maxOutputTokens = maxOut, visionMonthlyLimit = visionLimit))
+
+    @Bean fun aiBatchService(db: DatabaseClient, ai: AiService, content: ContentService, projects: ProjectRepository) = AiBatchService(R2dbcAiJobRepository(db), ai, content, projects)
+    @Bean fun aiJobScheduler(batch: AiBatchService) = AiJobScheduler(batch)
 
     @Bean fun semanticSearchService(embedder: Embedder, db: DatabaseClient, entries: EntryRepository, types: ContentTypeRepository, projects: ProjectRepository, content: ContentService, ai: AiService) =
         SemanticSearchService(embedder, R2dbcEmbeddingStore(db), entries, types, projects, content, ai)
@@ -233,10 +260,16 @@ class WiringConfig {
     @Bean fun siteRepository(db: DatabaseClient): SiteRepository = R2dbcSiteRepository(db)
     @Bean fun webEventRepository(db: DatabaseClient): WebEventRepository = R2dbcWebEventRepository(db)
     @Bean fun webEventBuffer(events: WebEventRepository) = WebEventBuffer(events)
-    @Bean fun webAnalyticsService(sites: SiteRepository, events: WebEventRepository, buffer: WebEventBuffer, limits: PlanLimits, retention: Retention, clock: Clock) =
-        WebAnalyticsService(sites, events, buffer, limits, retention, clock)
-    @Bean fun observabilityScheduler(requests: RequestLogBuffer, web: WebEventBuffer, retention: Retention, logs: RequestLogRepository, events: WebEventRepository) =
-        ObservabilityScheduler(listOf(requests, web), retention, listOf(logs, events))
+    @Bean fun webAnalyticsService(sites: SiteRepository, events: WebEventRepository, buffer: WebEventBuffer, limits: PlanLimits, retention: Retention, clock: Clock, variants: VariantEventBuffer) =
+        WebAnalyticsService(sites, events, buffer, limits, retention, clock, variants = variants)
+    @Bean fun observabilityScheduler(requests: RequestLogBuffer, web: WebEventBuffer, variants: VariantEventBuffer, retention: Retention, logs: RequestLogRepository, events: WebEventRepository) =
+        ObservabilityScheduler(listOf(requests, web, variants), retention, listOf(logs, events))
+
+    // ---- Pruebas A/B: variantes de una entrada; los avisos llegan por el mismo script que las visitas
+    @Bean fun experimentRepository(db: DatabaseClient): ExperimentRepository = R2dbcExperimentRepository(db)
+    @Bean fun variantEventBuffer(experiments: ExperimentRepository) = VariantEventBuffer(experiments)
+    @Bean fun experimentService(experiments: ExperimentRepository, content: ContentService, projects: ProjectRepository, workflows: WorkflowRepository) =
+        ExperimentService(experiments, content, projects, ApprovalGate(workflows))
 
     // ---- Módulos del panel (Studio): ajustes, herramientas SEO, recomendaciones y copias de seguridad
     @Bean fun studioCodec(): StudioCodec = JacksonStudioCodec()
@@ -273,5 +306,5 @@ class WiringConfig {
         MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L, images = VipsImageTransformer())
     @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
-    @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)
+    @Bean fun schedulers(relay: OutboxRelay, content: ContentService, releases: ReleaseService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, releases, ledger, usage)
 }

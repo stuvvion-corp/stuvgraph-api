@@ -90,7 +90,14 @@ data class Entry(
     val updatedBy: String?,
     val createdAt: Instant,
     val updatedAt: Instant,
+    /**
+     * Versión que ven los lectores mientras hay cambios sin publicar sobre contenido publicado. null = lo que hay en [data]
+     * es lo publicado (o la entrada no está publicada).
+     */
+    val liveVersion: Int? = null,
 ) {
+    val hasPendingChanges: Boolean get() = liveVersion != null
+
     /** Valores de un idioma con caída al idioma por defecto campo a campo. */
     fun valuesFor(locale: String, defaultLocale: String): Map<String, Any?> {
         val base = data[defaultLocale].orEmpty()

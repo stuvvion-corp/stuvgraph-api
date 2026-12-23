@@ -2,6 +2,7 @@ package org.stuvvion.stuvgraph.observability.domain
 
 import java.time.Instant
 import java.util.UUID
+import org.stuvvion.stuvgraph.experiments.domain.VariantEvent
 import org.stuvvion.stuvgraph.shared.domain.InvalidInputException
 
 /** Sitio del cliente que envía visitas y Web Vitals. [siteKey] es pública (va en su HTML): solo sirve para enviar eventos desde [domain]. */
@@ -45,8 +46,15 @@ data class WebEvent(
 /** Lo que manda el navegador: nada de aquí es fiable. */
 data class RawEvent(
     val type: String? = null, val path: String? = null, val device: String? = null, val entry: Boolean? = null, val referrer: String? = null,
-    val name: String? = null, val value: Double? = null,
+    val name: String? = null, val value: Double? = null, val experiment: String? = null, val variant: String? = null,
 ) {
+    /** Aviso de una prueba A/B. Que exista y esté en marcha se comprueba al sumarlo. */
+    fun toVariantEvent(site: Site): VariantEvent? {
+        if (type != "exposure" && type != "conversion") return null
+        val id = experiment?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: return null
+        return variant?.takeIf { it.length in 1..40 }?.let { VariantEvent(site.projectId, id, it, conversion = type == "conversion") }
+    }
+
     /** null = evento no válido, que se ignora sin rechazar el resto del envío. */
     fun toEvent(site: Site, now: Instant): WebEvent? {
         val clean = path?.substringBefore('?')?.substringBefore('#')?.filterNot { it.isISOControl() || it.isSurrogate() }?.take(500)?.takeIf { it.startsWith('/') } ?: return null

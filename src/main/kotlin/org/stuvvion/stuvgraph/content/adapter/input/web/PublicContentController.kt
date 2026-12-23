@@ -17,6 +17,8 @@ import org.stuvvion.stuvgraph.access.application.ProjectRef
 import org.stuvvion.stuvgraph.access.application.ProjectRepository
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
+import org.stuvvion.stuvgraph.experiments.application.ExperimentService
+import org.stuvvion.stuvgraph.experiments.domain.Experiment
 import org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
 import org.stuvvion.stuvgraph.shared.domain.NotFoundException
 
@@ -27,7 +29,7 @@ import org.stuvvion.stuvgraph.shared.domain.NotFoundException
  */
 @RestController
 @RequestMapping("/api/v1/public/content/{projectId}", produces = [MediaType.APPLICATION_JSON_VALUE])
-class PublicContentController(private val content: ContentService, private val projects: ProjectRepository) {
+class PublicContentController(private val content: ContentService, private val projects: ProjectRepository, private val experiments: ExperimentService) {
 
     private class Cached(val body: ByteArray, val etag: String)
 
@@ -53,8 +55,16 @@ class PublicContentController(private val content: ContentService, private val p
         @PathVariable projectId: UUID, @PathVariable type: String, @PathVariable idOrSlug: String, @RequestParam(required = false) locale: String?,
     ): ResponseEntity<ByteArray> = respond(listOf(projectId, type, idOrSlug, locale)) {
         val p = project(projectId)
-        Document(ContentMapper.entry(content.getPublic(p, type, idOrSlug), Locales.exact(locale, p), p.defaultLocale))
+        val entry = content.getPublic(p, type, idOrSlug)
+        val target = Locales.exact(locale, p)
+        Document(ContentMapper.entry(entry, target, p.defaultLocale), experiments.runningFor(p.id, entry.id)?.let { mapOf("experiment" to variants(it, target, p.defaultLocale)) })
     }
+
+    /** Todas las variantes, para que la respuesta siga siendo la misma para todos y se pueda guardar en caché: elige el sitio. */
+    private fun variants(e: Experiment, locale: String, defaultLocale: String) = mapOf(
+        "id" to e.id, "goal" to e.goal,
+        "variants" to e.variants.map { v -> mapOf("key" to v.key, "weight" to v.weight, "values" to v.values[defaultLocale].orEmpty() + (if (locale == defaultLocale) emptyMap() else v.values[locale].orEmpty())) },
+    )
 
     private suspend fun project(id: UUID): ProjectRef = projects.find(id) ?: throw NotFoundException("project")
 

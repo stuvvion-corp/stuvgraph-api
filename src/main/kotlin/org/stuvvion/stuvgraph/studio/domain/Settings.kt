@@ -46,3 +46,33 @@ object SettingsPolicy {
         else -> v.toString().length
     }
 }
+
+/**
+ * Plugins del editor: páginas de terceros que Studio muestra en un marco aislado (sin acceso a la sesión ni al panel).
+ * Los que no tienen `url` vienen del CMS anterior y solo se listan.
+ */
+object PluginRules {
+    private const val MAX = 20
+    private val SLUG = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    private val LOCAL = Regex("^http://localhost(:\\d+)?(/.*)?$")
+
+    fun check(items: Any?) {
+        val list = items as? List<*> ?: throw InvalidInputException("invalid plugins", mapOf("items" to "must be a list"))
+        if (list.size > MAX) throw InvalidInputException("too many plugins", mapOf("items" to "max $MAX"))
+        val errors = linkedMapOf<String, String>()
+        val seen = mutableSetOf<String>()
+        list.forEachIndexed { i, raw ->
+            val p = raw as? Map<*, *> ?: return@forEachIndexed run { errors["items.$i"] = "must be an object" }
+            val slug = p["slug"] as? String
+            if (slug == null || slug.length > 60 || !SLUG.matches(slug)) errors["items.$i.slug"] = "lowercase words separated by -"
+            else if (!seen.add(slug)) errors["items.$i.slug"] = "already used"
+            if ((p["name"] as? String)?.trim()?.length !in 1..80) errors["items.$i.name"] = "1-80 characters"
+            val url = p["url"] as? String ?: return@forEachIndexed
+            val uri = runCatching { java.net.URI(url) }.getOrNull()
+            // localhost, para quien está desarrollando el suyo: lo abre su propio navegador.
+            val safe = uri != null && uri.userInfo == null && !uri.host.isNullOrBlank() && (uri.scheme == "https" || LOCAL.matches(url))
+            if (!safe || url.length > 2048) errors["items.$i.url"] = "https address"
+        }
+        if (errors.isNotEmpty()) throw InvalidInputException("invalid plugins", errors)
+    }
+}

@@ -19,7 +19,17 @@ data class Webhook(
     val active: Boolean,
     val createdAt: Instant,
     val updatedAt: Instant,
+    val kind: WebhookKind = WebhookKind.CUSTOM,
 )
+
+/** CUSTOM: evento firmado. DEPLOY: Vercel, Netlify y similares, que solo necesitan un aviso. SLACK: mensaje legible (también Mattermost). */
+enum class WebhookKind {
+    CUSTOM, DEPLOY, SLACK;
+
+    /** Un despliegue solo hace falta cuando cambia lo que ve el público: guardar un borrador no lo dispara. */
+    fun wants(event: String, payload: Map<String, Any?>): Boolean =
+        this != DEPLOY || event in setOf("entry.published", "entry.unpublished") || (event in setOf("entry.updated", "entry.deleted") && payload["live"] == true)
+}
 
 /** Registro de una entrega (lo que ve el cliente en el panel; nunca incluye el secreto ni el cuerpo de la respuesta). */
 data class DeliveryLog(
@@ -36,7 +46,7 @@ data class DeliveryLog(
 object WebhookEvents {
     /** Eventos que emite este servicio. `entry.*` y `*` suscriben a grupos. */
     val CATALOG: Set<String> = linkedSetOf(
-        "entry.created", "entry.updated", "entry.deleted", "entry.published", "entry.unpublished", "entry.scheduled",
+        "entry.created", "entry.updated", "entry.deleted", "entry.published", "entry.unpublished", "entry.scheduled", "entry.review_requested",
         "media.uploaded", "media.deleted",
     )
     const val TEST = "webhook.test"
@@ -51,6 +61,23 @@ object WebhookEvents {
         if (unknown.isNotEmpty()) throw InvalidInputException("unknown events", mapOf("events" to "unknown: ${unknown.joinToString()}"))
         return events.toCollection(linkedSetOf())
     }
+}
+
+object SlackMessage {
+    private val ACTIONS = mapOf(
+        "entry.created" to "Created", "entry.updated" to "Updated", "entry.deleted" to "Deleted", "entry.published" to "Published", "entry.unpublished" to "Unpublished",
+        "entry.scheduled" to "Scheduled", "entry.review_requested" to "Ready for review", "media.uploaded" to "File uploaded", "media.deleted" to "File deleted",
+    )
+
+    fun of(event: String, payload: Map<String, Any?>): String {
+        if (event == WebhookEvents.TEST) return "StuvGraph is connected to this channel."
+        val attributes = payload["attributes"] as? Map<*, *>
+        val title = (attributes?.get("title") ?: attributes?.get("fileName"))?.toString()?.takeIf { it.isNotBlank() }?.take(200)
+        return "${ACTIONS[event] ?: event}: " + (title?.let { "*${escape(it)}*" } ?: "`${payload["id"]}`") + " (${escape(payload["type"].toString())})"
+    }
+
+    /** Lo que Slack exige: sin esto, un título podría mencionar a todo el canal o esconder un enlace. */
+    private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('\n', ' ')
 }
 
 /**
