@@ -10,6 +10,7 @@ import java.time.Instant
 import java.util.UUID
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.CacheControl
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.PatchMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
@@ -28,6 +30,7 @@ import org.stuvvion.stuvgraph.content.adapter.input.web.Document
 import org.stuvvion.stuvgraph.content.adapter.input.web.Resource
 import org.stuvvion.stuvgraph.media.application.MediaService
 import org.stuvvion.stuvgraph.media.domain.Asset
+import org.stuvvion.stuvgraph.media.domain.ImageVariant
 
 data class MediaAttributes(
     val fileName: String, val mimeType: String, val size: Long, val folder: String, val title: String?, val alt: Map<String, String>,
@@ -96,7 +99,10 @@ class MediaController(private val media: MediaService, @Value("\${stuvgraph.medi
     suspend fun delete(auth: Authentication, @PathVariable id: UUID) = media.delete(auth.projectContext(), id)
 }
 
-/** Entrega pública sin credencial (imágenes en sitios web): redirige a una URL temporal de S3. Solo archivos listos. */
+/**
+ * Entrega pública sin credencial (imágenes en sitios web): redirige a una URL temporal de S3. Solo archivos listos.
+ * Imágenes a medida: `w` ancho, `ar` proporción con recorte (`16:9`), `fm` formato (`auto`, `webp`, `jpg`, `png`) y `q` calidad.
+ */
 @RestController
 @RequestMapping("/api/v1/public/media")
 class PublicMediaController(private val media: MediaService) {
@@ -106,10 +112,21 @@ class PublicMediaController(private val media: MediaService) {
         redirect(media.publicLegacyDownload(legacyId, path))
 
     @GetMapping("/{id}", "/{id}/{fileName}")
-    suspend fun file(@PathVariable id: UUID): ResponseEntity<Void> = redirect(media.publicDownload(id))
+    suspend fun file(
+        @PathVariable id: UUID,
+        @RequestParam(required = false) w: Int?,
+        @RequestParam(required = false) ar: String?,
+        @RequestParam(required = false) fm: String?,
+        @RequestParam(required = false) q: Int?,
+        @RequestHeader(HttpHeaders.ACCEPT, required = false) accept: String?,
+    ): ResponseEntity<Void> {
+        val webp = accept?.contains("image/webp") == true
+        return redirect(media.publicImage(id) { mime -> ImageVariant.of(mime, w, ar, fm, q, webp) }, varyByAccept = fm.equals("auto", ignoreCase = true))
+    }
 
-    private fun redirect(to: URI): ResponseEntity<Void> =
+    private fun redirect(to: URI, varyByAccept: Boolean = false): ResponseEntity<Void> =
         ResponseEntity.status(HttpStatus.FOUND).location(to)
+            .apply { if (varyByAccept) varyBy(HttpHeaders.ACCEPT) }
             .cacheControl(CacheControl.maxAge(Duration.ofMinutes(50)).cachePublic()).build()
 }
 

@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/root/.gradle ./gradlew --no-daemon bootJar -x tes
 
 # ---- runtime ----
 FROM eclipse-temurin:${JAVA_VERSION}-jre
-RUN apt-get update && apt-get install -y --no-install-recommends curl tini \
+RUN apt-get update && apt-get install -y --no-install-recommends curl tini libvips-tools \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app
 WORKDIR /app

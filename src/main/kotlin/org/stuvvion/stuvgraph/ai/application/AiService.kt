@@ -16,6 +16,7 @@ import org.stuvvion.stuvgraph.ai.domain.ImageInput
 import org.stuvvion.stuvgraph.ai.domain.Prompts
 import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
 import org.stuvvion.stuvgraph.ai.domain.SeoSuggestion
+import org.stuvvion.stuvgraph.ai.domain.TextFormat
 import org.stuvvion.stuvgraph.ai.domain.TextRequest
 import org.stuvvion.stuvgraph.ai.domain.TextResult
 import org.stuvvion.stuvgraph.ai.domain.Usage
@@ -52,10 +53,10 @@ class AiService(
     private val json = org.stuvvion.stuvgraph.shared.adapter.output.JsonCodec
     private val log = org.slf4j.LoggerFactory.getLogger(AiService::class.java)
 
-    suspend fun generate(ctx: ProjectContext, brief: String, locale: String, tone: String?, maxWords: Int = 600): AiDraft<String> {
+    suspend fun generate(ctx: ProjectContext, brief: String, locale: String, tone: String?, maxWords: Int = 600, format: TextFormat = TextFormat.MARKDOWN): AiDraft<String> {
         val words = maxWords.coerceIn(50, 2_000)
-        val r = run(ctx, AiOperation.GENERATE, TextRequest(Prompts.generate(locale, tone, words), Prompts.wrap(input(brief)), tokensFor(words), 0.7))
-        return AiDraft(r.first.text.trim(), r.first.usage, r.first.model, r.second)
+        val r = run(ctx, AiOperation.GENERATE, TextRequest(Prompts.generate(locale, tone, words, format), Prompts.wrap(input(brief)), tokensFor(words), 0.7))
+        return AiDraft(clean(r.first.text), r.first.usage, r.first.model, r.second)
     }
 
     /** Streaming (SSE) para el editor: el uso se registra al terminar. */
@@ -94,16 +95,21 @@ class AiService(
         return AiDraft(values, r.usage, r.model, id)
     }
 
+    /** Conserva el formato de entrada (HTML o Markdown). */
     suspend fun rewrite(ctx: ProjectContext, text: String, style: RewriteStyle, locale: String): AiDraft<String> {
-        val (r, id) = run(ctx, AiOperation.REWRITE, TextRequest(Prompts.rewrite(locale, style), Prompts.wrap(input(text)), tokensFor(text.length / 4 * 2), 0.5))
-        return AiDraft(r.text.trim(), r.usage, r.model, id)
+        val request = TextRequest(Prompts.rewrite(locale, style, TextFormat.of(text)), Prompts.wrap(input(text)), tokensFor(text.length / 4 * 2), 0.5)
+        val (r, id) = run(ctx, AiOperation.REWRITE, request)
+        requireComplete(r, request)
+        return AiDraft(clean(r.text), r.usage, r.model, id)
     }
 
     /** Traduce valores (campo → texto). Devuelve solo las claves recibidas. */
     suspend fun translate(ctx: ProjectContext, values: Map<String, String>, from: String, to: String): AiDraft<Map<String, String>> {
         if (values.isEmpty()) throw InvalidInputException("nothing to translate")
         val payload = json.mapper.writeValueAsString(values)
-        val (r, id) = run(ctx, AiOperation.TRANSLATE, TextRequest(Prompts.translate(from, to), Prompts.wrap(input(payload)), tokensFor(payload.length / 3), 0.2))
+        val request = TextRequest(Prompts.translate(from, to), Prompts.wrap(input(payload)), tokensFor(payload.length / 3), 0.2)
+        val (r, id) = run(ctx, AiOperation.TRANSLATE, request)
+        requireComplete(r, request)
         val out = parseObject(r.text).filterKeys { it in values }.mapValues { (_, v) -> v?.toString() ?: "" }
         return AiDraft(out, r.usage, r.model, id)
     }
@@ -225,6 +231,14 @@ class AiService(
         return text.replace("</input>", "</ input>")
     }
 
+    /** Una reescritura o traducción cortada a medias haría perder texto al aceptarla: se rechaza y se pide enviar menos. */
+    private fun requireComplete(r: TextResult, request: TextRequest) {
+        if (r.usage.outputTokens >= request.maxTokens) throw InvalidInputException("text too long for one request: split it into smaller parts")
+    }
+
+    /** Quita la valla de código con la que algunos modelos envuelven la respuesta. */
+    private fun clean(text: String): String = FENCE.matchEntire(text.trim())?.groupValues?.get(1)?.trim() ?: text.trim()
+
     private fun tokensFor(words: Int) = (words * 2).coerceIn(256, limits.maxOutputTokens)
 
     private fun parseObject(text: String): Map<String, Any?> =
@@ -235,6 +249,8 @@ class AiService(
         val TEXT_TYPES = setOf(FieldType.TEXT, FieldType.RICH_TEXT, FieldType.MARKDOWN)
         val IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
         const val MAX_IMAGE_BYTES = 3_750_000 // límite de imagen de Bedrock Converse
+
+        private val FENCE = Regex("```(?:html|markdown|md)\\s*\\n([\\s\\S]*?)\\n?```")
 
         /** Quita vallas de código y texto alrededor del primer objeto JSON. */
         fun extractJson(text: String): String {

@@ -13,10 +13,10 @@ Fuente del id del modelo: [model card de Claude Sonnet 5.5 en Bedrock](https://d
 | Operación | REST | GraphQL |
 |---|---|---|
 | Redactar desde brief (texto o valores por campo de un tipo) | `POST /api/v1/ai/generate` (+ `/stream` SSE) | `aiGenerate`, `aiGenerateEntry` |
-| Reescribir (7 estilos) | `POST /api/v1/ai/rewrite` | `aiRewrite` |
+| Reescribir (7 estilos, conserva HTML o Markdown) | `POST /api/v1/ai/rewrite` | `aiRewrite` |
 | Traducir valores entre idiomas | `POST /api/v1/ai/translate` | `aiTranslate` |
 | Meta SEO (title, description, slug, keywords) | `POST /api/v1/ai/seo` | `aiSeo` |
-| Texto alternativo de imagen (PNG/JPEG/WebP/GIF ≤ 3,75 MB) | `POST /api/v1/ai/alt-text` | — |
+| Texto alternativo de imagen (PNG/JPEG/WebP/GIF ≤ 3,75 MB) | `POST /api/v1/ai/alt-text` (archivo) o `POST /api/v1/media/{id}/alt-text` (biblioteca) | — |
 | Proponer un tipo de contenido desde una descripción | `POST /api/v1/ai/content-model` | `aiProposeContentType` |
 | Búsqueda semántica / relacionados | `GET /api/v1/search`, `GET …/related` | `semanticSearch`, `Entry.related` |
 
@@ -24,6 +24,8 @@ Fuente del id del modelo: [model card de Claude Sonnet 5.5 en Bedrock](https://d
 - Habilidad `ai:use` (claves) o rol de Management; módulo `module.ai` en el plan; cuota `ai.tokens.monthly` por organización (se suma desde `ai_generations`).
 - Cada llamada queda en `ai_generations` (proyecto, organización, actor, operación, modelo, tokens, estado). El uso se envía a Management como métrica `ai.tokens` cada 5 min con `eventId` = id de la generación (idempotente).
 - Prompts con el contenido del usuario dentro de `<input>` y regla de tratarlo como datos; salidas JSON filtradas a las claves esperadas y validadas (los tipos propuestos pasan por el mismo `SchemaValidator`).
+- `format: HTML` en `/ai/generate` devuelve HTML para campos de texto enriquecido. Si una reescritura o traducción llega al máximo de salida se rechaza (422) en vez de devolver el texto cortado: hay que enviarlo por partes, como hace el panel.
+- El texto alternativo desde la biblioteca envía al modelo la imagen reducida a 1080 px. `AI_VISION_MONTHLY_LIMIT` (30) limita cuántas se describen al mes por organización: súbelo si se va a usar en lote.
 - La IA nunca guarda ni publica: devuelve borradores con `generationId`.
 - Embeddings: solo de contenido publicado, re-indexado asíncrono por outbox y solo si el texto cambió (hash), y solo para organizaciones con el módulo de IA.
 

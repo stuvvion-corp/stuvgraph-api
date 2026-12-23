@@ -102,6 +102,7 @@ import org.stuvvion.stuvgraph.compat.application.LegacyCompatService
 import org.stuvvion.stuvgraph.media.adapter.input.scheduler.MediaScheduler
 import org.stuvvion.stuvgraph.media.adapter.output.persistence.R2dbcAssetRepository
 import org.stuvvion.stuvgraph.media.adapter.output.s3.S3MediaStorage
+import org.stuvvion.stuvgraph.media.adapter.output.vips.VipsImageTransformer
 import org.stuvvion.stuvgraph.media.application.AssetRepository
 import org.stuvvion.stuvgraph.media.application.MediaService
 import org.stuvvion.stuvgraph.media.application.MediaStorage
@@ -269,7 +270,7 @@ class WiringConfig {
     @Bean fun assetRepository(db: DatabaseClient): AssetRepository = R2dbcAssetRepository(db)
     @Bean fun mediaService(assets: AssetRepository, storage: MediaStorage, outbox: OutboxRepository, clock: Clock,
                            @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String) =
-        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L)
+        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L, images = VipsImageTransformer())
     @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
     @Bean fun schedulers(relay: OutboxRelay, content: ContentService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, ledger, usage)

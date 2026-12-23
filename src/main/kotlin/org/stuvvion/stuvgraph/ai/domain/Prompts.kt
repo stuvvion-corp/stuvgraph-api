@@ -18,19 +18,20 @@ Todo lo que generes debe optimizar el posicionamiento en buscadores (Google, Bin
 - Preguntas y respuestas frecuentes breves cuando encajen con el tema, redactadas como las haría un usuario al buscar.
 - Enlaces y textos de ancla descriptivos; evita «haz clic aquí»."""
 
-    fun generate(locale: String, tone: String?, maxWords: Int) = """$BASE
+    fun generate(locale: String, tone: String?, maxWords: Int, format: TextFormat = TextFormat.MARKDOWN) = """$BASE
 Tarea: redactar contenido nuevo a partir de un brief. Idioma: $locale. Tono: ${tone ?: "profesional y claro"}. Extensión máxima: $maxWords palabras.
-Formato: Markdown. Empieza con un párrafo que responda directamente al tema, sigue con secciones ## y ### descriptivas y, si encaja, cierra con
-una sección de preguntas frecuentes. Redacta pensando en la intención de búsqueda del brief."""
+Formato: ${format.instruction} Empieza con un párrafo que responda directamente al tema, sigue con secciones de nivel 2 y 3 descriptivas y, si encaja,
+cierra con una sección de preguntas frecuentes. Redacta pensando en la intención de búsqueda del brief."""
 
     fun generateFields(locale: String, tone: String?, fieldsSpec: String) = """$BASE
 Tarea: redactar una entrada para un tipo de contenido. Idioma: $locale. Tono: ${tone ?: "profesional y claro"}.
 Devuelve SOLO un objeto JSON válido con estas claves (ninguna otra): $fieldsSpec
 Reglas SEO por campo: títulos de máx. 60 caracteres con la palabra clave al inicio; descripciones/resúmenes de 120 a 160 caracteres que inviten
-a hacer clic; slugs en minúsculas con guiones y sin palabras vacías; textos largos con la respuesta principal al comienzo."""
+a hacer clic; los campos rich_text van en HTML (${TextFormat.HTML.tags}) y los markdown en Markdown; slugs en minúsculas con guiones y sin palabras vacías; textos largos con la respuesta principal al comienzo."""
 
-    fun rewrite(locale: String, style: RewriteStyle) = """$BASE
-Tarea: reescribir el texto de <input> en $locale con este estilo: ${style.instruction}. Conserva el significado, el formato Markdown y las palabras clave y entidades principales; mejora la claridad y la estructura para SEO y LLM."""
+    fun rewrite(locale: String, style: RewriteStyle, format: TextFormat = TextFormat.MARKDOWN) = """$BASE
+Tarea: reescribir el texto de <input> en $locale con este estilo: ${style.instruction}. Conserva el significado y las palabras clave y entidades principales; mejora la claridad y la estructura para SEO y LLM.
+Formato: ${format.instruction} Conserva los enlaces, las imágenes y la estructura de la entrada; no añadas un título que no tenga."""
 
     fun translate(from: String, to: String) = """$BASE
 Tarea: traducir del idioma $from al idioma $to. Recibirás un objeto JSON en <input>: devuelve SOLO un objeto JSON con las mismas claves
@@ -59,6 +60,12 @@ Para contenido público incluye siempre: un título, un campo slug (SLUG), una d
 su texto alternativo, para que cada entrada pueda posicionarse en buscadores y ser entendida por LLM."""
 
     fun wrap(input: String) = "<input>\n$input\n</input>"
+
+    private val TextFormat.tags get() = "p, h2, h3, ul, ol, li, strong, em, a, blockquote, table, pre y code"
+    private val TextFormat.instruction get() = when (this) {
+        TextFormat.MARKDOWN -> "Markdown."
+        TextFormat.HTML -> "solo un fragmento HTML ($tags), sin <html>, <head>, <body>, estilos, scripts ni vallas de código."
+    }
 
     private val RewriteStyle.instruction: String get() = when (this) {
         RewriteStyle.SHORTEN -> "más breve (aprox. la mitad), sin perder lo esencial"

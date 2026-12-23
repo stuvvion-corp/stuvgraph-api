@@ -149,10 +149,10 @@ type Mutation {
     detectInsights: [Insight!]!
 
     "Genera un texto con IA. Como el resto de operaciones de IA, devuelve un borrador: nada se guarda sin otra mutación."
-    aiGenerate(brief: String!, locale: String, tone: String, maxWords: Int = 600): AiText!
+    aiGenerate(brief: String!, locale: String, tone: String, maxWords: Int = 600, format: TextFormat = MARKDOWN): AiText!
     "Genera los valores de una entrada con IA."
     aiGenerateEntry(type: String!, brief: String!, locale: String, tone: String): AiValues!
-    "Reescribe un texto con el estilo indicado."
+    "Reescribe un texto con el estilo indicado. Conserva su formato (HTML o Markdown)."
     aiRewrite(text: String!, style: RewriteStyle!, locale: String): AiText!
     "Traduce valores de un idioma a otro."
     aiTranslate(values: JSON!, from: String!, to: String!): AiValues!
@@ -175,6 +175,7 @@ enum FieldType {
     ENUM, JSON, MEDIA, LOCATION, REFERENCE, COMPONENT, DYNAMIC_ZONE
 }
 "Estilo de reescritura con IA."
+enum TextFormat { MARKDOWN, HTML }
 enum RewriteStyle { SHORTEN, EXPAND, FORMAL, FRIENDLY, PERSUASIVE, FIX_GRAMMAR, SIMPLIFY }
 
 input ContentTypeInput {

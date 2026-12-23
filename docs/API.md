@@ -16,7 +16,7 @@ Errores: `{code, message, errors?}` — `401`, `403 forbidden`, `402 plan_requir
 | `POST …/{id}/preview` `{locale?}` → `{token, url, expiresAt}` | `entries:read`+`drafts:read` |
 | `GET …/versions` · `POST …/versions/{n}/restore` | `entries:read`+`drafts:read` · `entries:update` |
 | `DELETE /entries/{type}/{id}` | `entries:delete` |
-| `POST /ai/generate` (`contentType` opcional → valores por campo), `POST /ai/generate/stream` (SSE), `/ai/rewrite`, `/ai/translate`, `/ai/seo`, `/ai/alt-text` (multipart `image`), `/ai/content-model` | `ai:use` + módulo `ai` del plan |
+| `POST /ai/generate` (`contentType` opcional → valores por campo), `POST /ai/generate/stream` (SSE), `/ai/rewrite`, `/ai/translate`, `/ai/seo`, `/ai/alt-text` (multipart `image`), `/media/{id}/alt-text`, `/ai/content-model` | `ai:use` + módulo `ai` del plan |
 | `GET /search?q=&type=&limit=` · `GET /entries/{type}/{id}/related` | `entries:read` + `ai:use` (búsqueda) |
 
 Respuesta de entrada: `{"data": {"type": "<tipo>", "id": "<uuid>", "attributes": {contentType, slug, status, locale, values, seo, version, publishAt, publishedAt, createdAt, updatedAt}}}`. Listas: `data: [...]`, `meta.page {currentPage, perPage, total, lastPage}`. Página máx. 100.
@@ -99,6 +99,18 @@ Habilidades `media:read`, `media:upload`, `media:update`, `media:delete` (EDITOR
 | GET | `/media/folders` | Carpetas usadas |
 | GET/PATCH/DELETE | `/media/{id}` | Ver / cambiar `folder`, `title`, `alt` (`{"es": "..."}`) / borrar (emite `media.deleted`) |
 | GET | `/public/media/{id}/{fileName}` | **Sin credencial**: 302 a una URL temporal de S3 (1 h). Es la `url` estable de cada medio |
+
+### Imágenes a medida
+La `url` pública admite parámetros; sin ellos se entrega el original.
+
+| Parámetro | Valores |
+|---|---|
+| `w` | Ancho. Se ajusta al siguiente de 64, 128, 256, 384, 640, 828, 1080, 1200, 1920, 2560. Nunca se amplía |
+| `ar` | Proporción con recorte en la zona con más contenido: `1:1`, `4:3`, `3:2`, `16:9`, `1.91:1`, `3:4`, `2:3`, `9:16` |
+| `fm` | `auto` (WebP si el navegador lo acepta), `webp`, `jpg`, `png`. Por defecto, el formato original (GIF y AVIF pasan a WebP) |
+| `q` | Calidad: 50, 65, 75 (por defecto) u 85 |
+
+Ejemplo: `…/public/media/{id}/foto.jpg?w=828&ar=16:9&fm=auto`. La primera petición genera la versión con libvips y la guarda en el bucket (`…/variants/`); se borran con el archivo. Originales de más de 30 MB o 50 megapíxeles, SVG y cualquier fallo de conversión entregan el original.
 
 Tipos permitidos: imágenes (jpeg, png, gif, webp, avif, svg), pdf, texto/csv/json, mp4/webm, audio mpeg/ogg/wav. SVG se descarga como adjunto (no se ejecuta en el navegador). Tamaño máximo `MEDIA_MAX_BYTES` (50 MB por defecto). Las subidas sin completar se borran tras 1 día.
 Variables: `MEDIA_BUCKET` (sin ella las rutas de medios responden 503), `MEDIA_PUBLIC_BASE_URL` (p. ej. `https://cms.stuvvion.com/v2`). Credenciales: rol IAM de la instancia.

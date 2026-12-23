@@ -139,13 +139,13 @@ class FakeLedger : AiLedger {
     override suspend fun setOverageMode(organizationId: UUID, mode: String) { this.mode = mode }
 }
 
-class ScriptedModel(var reply: String = "ok", var fail: Boolean = false) : TextModel {
+class ScriptedModel(var reply: String = "ok", var fail: Boolean = false, var usage: Usage = Usage(100, 50)) : TextModel {
     override val modelId = "test-model"
     val requests = mutableListOf<TextRequest>()
     override suspend fun complete(request: TextRequest): TextResult {
         requests += request
         if (fail) error("bedrock down")
-        return TextResult(reply, Usage(100, 50), modelId)
+        return TextResult(reply, usage, modelId)
     }
     override fun stream(request: TextRequest): Flow<StreamChunk> = flowOf(StreamChunk(reply), StreamChunk("", Usage(10, 5)))
 }

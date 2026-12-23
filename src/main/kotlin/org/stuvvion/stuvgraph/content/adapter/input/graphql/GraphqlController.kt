@@ -15,6 +15,7 @@ import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.application.SemanticSearchService
 import org.stuvvion.stuvgraph.ai.domain.AiDraft
 import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
+import org.stuvvion.stuvgraph.ai.domain.TextFormat
 import org.stuvvion.stuvgraph.content.application.ContentService
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.application.ListEntriesCommand
@@ -209,9 +210,9 @@ class GraphqlController(
     private fun <T> values(d: AiDraft<T>, v: Any) = AiValuesView(v, d.generationId.toString(), d.model, d.usage.inputTokens, d.usage.outputTokens)
 
     @MutationMapping
-    suspend fun aiGenerate(auth: Authentication, @Argument brief: String, @Argument locale: String?, @Argument tone: String?, @Argument maxWords: Int?): AiTextView {
+    suspend fun aiGenerate(auth: Authentication, @Argument brief: String, @Argument locale: String?, @Argument tone: String?, @Argument maxWords: Int?, @Argument format: TextFormat?): AiTextView {
         val p = project(auth)
-        return ai.generate(auth.projectContext(), brief, loc(p, locale), tone, maxWords ?: 600).let { text(it, it.result) }
+        return ai.generate(auth.projectContext(), brief, loc(p, locale), tone, maxWords ?: 600, format ?: TextFormat.MARKDOWN).let { text(it, it.result) }
     }
 
     @MutationMapping

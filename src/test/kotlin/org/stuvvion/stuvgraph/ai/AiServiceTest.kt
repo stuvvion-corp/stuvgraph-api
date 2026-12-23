@@ -12,6 +12,8 @@ import org.stuvvion.stuvgraph.ai.application.AiService
 import org.stuvvion.stuvgraph.ai.domain.AiOperation
 import org.stuvvion.stuvgraph.ai.domain.ImageInput
 import org.stuvvion.stuvgraph.ai.domain.RewriteStyle
+import org.stuvvion.stuvgraph.ai.domain.TextFormat
+import org.stuvvion.stuvgraph.ai.domain.Usage
 import org.stuvvion.stuvgraph.content.application.CreateTypeCommand
 import org.stuvvion.stuvgraph.content.domain.ContentKind
 import org.stuvvion.stuvgraph.content.domain.FieldDefinition
@@ -113,5 +115,17 @@ class AiServiceTest {
         assertEquals(listOf("hola"), ai.generateStream(w.ctx(), "brief", "es", null).toList())
         assertEquals(AiOperation.GENERATE, ledger.records.last().op)
         assertEquals(15, ledger.records.last().usage.total)
+    }
+
+    @Test fun `rich text keeps its format and a truncated answer is rejected`() = runTest {
+        model.reply = "```html\n<p>Hola</p>\n```"
+        assertEquals("<p>Hola</p>", ai.rewrite(w.ctx(), "<p>Buenas</p>", RewriteStyle.FORMAL, "es").result)
+        assertTrue("HTML" in model.requests.last().system)
+        ai.rewrite(w.ctx(), "Precio < 10 y **nota**", RewriteStyle.FORMAL, "es")
+        assertTrue("Markdown." in model.requests.last().system)
+        ai.generate(w.ctx(), "brief", "es", null, format = TextFormat.HTML)
+        assertTrue("fragmento HTML" in model.requests.last().system)
+        model.usage = Usage(100, 256)
+        assertFailsWith<InvalidInputException> { ai.rewrite(w.ctx(), "hola", RewriteStyle.EXPAND, "es") }
     }
 }

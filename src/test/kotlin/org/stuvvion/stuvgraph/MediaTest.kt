@@ -1,6 +1,8 @@
 package org.stuvvion.stuvgraph
 
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -12,13 +14,17 @@ import kotlinx.coroutines.runBlocking
 import org.stuvvion.stuvgraph.access.domain.Abilities
 import org.stuvvion.stuvgraph.access.domain.ProjectContext
 import org.stuvvion.stuvgraph.content.application.port.Page
+import org.stuvvion.stuvgraph.media.adapter.output.vips.VipsImageTransformer
 import org.stuvvion.stuvgraph.media.application.AssetRepository
+import org.stuvvion.stuvgraph.media.application.ImageTransformer
 import org.stuvvion.stuvgraph.media.application.MediaService
 import org.stuvvion.stuvgraph.media.application.MediaStorage
 import org.stuvvion.stuvgraph.media.application.NewAsset
 import org.stuvvion.stuvgraph.media.application.StoredObject
 import org.stuvvion.stuvgraph.media.domain.Asset
 import org.stuvvion.stuvgraph.media.domain.AssetStatus
+import org.stuvvion.stuvgraph.media.domain.ImageFormat
+import org.stuvvion.stuvgraph.media.domain.ImageVariant
 import org.stuvvion.stuvgraph.media.domain.MediaPolicy
 import org.stuvvion.stuvgraph.outbox.application.OutboxEvent
 import org.stuvvion.stuvgraph.outbox.application.OutboxRepository
@@ -36,6 +42,8 @@ class FakeStorage(override val configured: Boolean = true) : MediaStorage {
     override suspend fun head(key: String) = objects[key]
     override suspend fun delete(key: String) { deleted += key; objects.remove(key) }
     override suspend fun put(key: String, bytes: ByteArray, contentType: String) { objects[key] = StoredObject(bytes.size.toLong(), contentType) }
+    override suspend fun download(key: String, target: Path) { Files.write(target, ByteArray(objects.getValue(key).size.toInt())) }
+    override suspend fun deletePrefix(prefix: String) { objects.keys.filter { it.startsWith(prefix) }.forEach { delete(it) } }
 }
 
 class FakeAssets : AssetRepository {
@@ -137,5 +145,61 @@ class MediaTest {
         clock.now = clock.now.plus(Duration.ofDays(2))
         assertEquals(1, service.purgeStalePending())
         assertTrue(t.asset.storageKey in storage.deleted)
+    }
+
+    @Test fun `image variants are normalized to a bounded set`() {
+        fun v(mime: String = "image/jpeg", w: Int? = null, ar: String? = null, fm: String? = null, q: Int? = null, webp: Boolean = false) = ImageVariant.of(mime, w, ar, fm, q, webp)
+        assertEquals(null, v())
+        assertEquals("w828-q75.jpg", v(w = 700)!!.name)
+        assertEquals("w2560-q85.webp", v(w = 99_999, fm = "webp", q = 100)!!.name)
+        assertEquals("w1080-wide-q75.jpg", v(w = 1080, ar = "16:9")!!.name); assertEquals(608, v(w = 1080, ar = "16:9")!!.height)
+        assertEquals(ImageFormat.WEBP, v(fm = "auto", webp = true)!!.format)
+        assertEquals(ImageFormat.JPEG, v(fm = "auto")!!.format)
+        assertEquals(ImageFormat.JPEG, v("image/webp", fm = "auto")!!.format)
+        assertEquals(null, v("application/pdf", w = 100)); assertEquals(null, v("image/svg+xml", w = 100))
+        listOf({ v(ar = "7:5") }, { v(fm = "exe") }, { v(w = 0) }, { v(q = 0) }).forEach { assertFailsWith<InvalidInputException> { it() } }
+    }
+
+    @Test fun `variants are generated once, fall back to the original and are deleted with the file`() = runBlocking<Unit> {
+        var calls = 0; var broken = false
+        val fake = object : ImageTransformer {
+            override val available = true
+            override suspend fun transform(source: Path, target: Path, variant: ImageVariant) {
+                calls++; check(!broken) { "broken" }; check(Files.exists(source)); Files.write(target, ByteArray(7))
+            }
+        }
+        val images = MediaService(assets, storage, outbox, clock, 1_000_000, images = fake)
+        val a = images.startUpload(editor, "foto.png", "image/png", 10, null, null).asset
+        storage.objects[a.storageKey] = StoredObject(10, "image/png"); images.completeUpload(editor, a.id)
+        val small = { mime: String -> ImageVariant.of(mime, 300, null, "webp", null, true) }
+
+        repeat(2) { assertTrue(images.publicImage(a.id, small).toString().contains("/variants/w384-q75.webp")) }
+        assertEquals(1, calls)
+        assertTrue(images.publicImage(a.id) { null }.toString().contains(a.storageKey))
+        broken = true
+        assertTrue(images.publicImage(a.id) { ImageVariant.of(it, 64, null, null, null, true) }.toString().contains(a.storageKey))
+        broken = false
+        assertEquals("image/jpeg" to 7, images.image(editor, a.id, 100).let { it.mimeType to it.bytes.size })
+        assertFailsWith<InvalidInputException> { images.image(editor, a.id, 5) }
+
+        images.delete(editor, a.id)
+        assertTrue(storage.objects.isEmpty())
+    }
+
+    @Test fun `libvips resizes, crops and converts`() = runBlocking<Unit> {
+        val vips = VipsImageTransformer()
+        org.junit.jupiter.api.Assumptions.assumeTrue(vips.available, "libvips-tools not installed")
+        val dir = Files.createTempDirectory("vips-test")
+        val source = dir.resolve("in.img")
+        javax.imageio.ImageIO.write(java.awt.image.BufferedImage(1200, 900, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", source.toFile())
+        val jpg = dir.resolve("o.jpg"); vips.transform(source, jpg, ImageVariant(640, ImageVariant.Ratio.WIDE, ImageFormat.JPEG, 75))
+        assertEquals(640 to 360, javax.imageio.ImageIO.read(jpg.toFile()).let { it.width to it.height })
+        val big = dir.resolve("o.png"); vips.transform(source, big, ImageVariant(2560, null, ImageFormat.PNG, 75))
+        assertEquals(1200, javax.imageio.ImageIO.read(big.toFile()).width) // nunca amplía
+        val webp = dir.resolve("o.webp"); vips.transform(source, webp, ImageVariant(256, null, ImageFormat.WEBP, 75))
+        assertEquals("WEBP", String(Files.readAllBytes(webp), 8, 4))
+        Files.write(source, "no es una imagen".toByteArray())
+        assertFailsWith<IllegalStateException> { vips.transform(source, dir.resolve("x.jpg"), ImageVariant(64, null, ImageFormat.JPEG, 75)) }
+        dir.toFile().deleteRecursively()
     }
 }
