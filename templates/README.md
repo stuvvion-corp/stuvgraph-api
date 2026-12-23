@@ -17,6 +17,7 @@ Dependen de `@stuvvion/stuvgraph`, que todavía no está en npm. Mientras no se 
 
 ## Conectar el resto
 - **Secciones:** añade un componente por cada grupo de campos en `components/sections.tsx` (Next.js) o `app/components/CmsSections.vue` (Nuxt).
+- **Productos de StuvCommerce:** conecta la tienda en Studio › Settings › Store, crea un grupo de campos «Products» con un campo de tipo `product` llamado `products` y pon la clave pública de la tienda en las variables.
 - **Vista previa:** crea una clave con `entries:read`, ponla en el servidor y en Studio › Settings › General escribe `https://tu-sitio.com/api/preview?token={token}&type={type}&id={id}`.
 - **Visitas y pruebas A/B:** añade el sitio en Studio › Observability y pon su clave pública en las variables.
 

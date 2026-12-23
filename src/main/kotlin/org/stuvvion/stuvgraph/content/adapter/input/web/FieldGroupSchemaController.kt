@@ -86,7 +86,7 @@ object FieldGroupSchema {
         }
         FieldType.DYNAMIC_ZONE -> "SectionBlock[]"
         FieldType.JSON -> when (editor(t, f)["ui"]) {
-            "checkbox" -> "string[]"
+            "checkbox", "product" -> "string[]"
             "select", "radio" -> union(t, f)
             "relation" -> "number"
             "image", "file" -> "string | { url?: string; [key: string]: unknown }"

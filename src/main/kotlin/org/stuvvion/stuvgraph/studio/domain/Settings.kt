@@ -76,3 +76,16 @@ object PluginRules {
         if (errors.isNotEmpty()) throw InvalidInputException("invalid plugins", errors)
     }
 }
+
+/** Conexión con una tienda de StuvCommerce, dentro de la sección de integraciones. La clave de tienda es pública: solo lee el catálogo a la venta. */
+object CommerceSettings {
+    const val SECTION = "integrations"
+    const val ENABLED = "stuvcommerce_enabled"
+    const val STORE_KEY = "stuvcommerce_store_key"
+    private val KEY = Regex("^sck_[A-Za-z0-9_-]{20,96}$")
+
+    fun check(data: Map<String, Any?>) {
+        val key = data[STORE_KEY]
+        if (key != null && key != "" && !(key is String && KEY.matches(key))) throw InvalidInputException("invalid store key", mapOf(STORE_KEY to "a StuvCommerce store key starts with sck_"))
+    }
+}

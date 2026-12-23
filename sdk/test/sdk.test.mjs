@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
-import { applyVariant, chooseVariant, createClient, imageSrcSet, imageUrl, StuvGraphError, trackConversion, verifyWebhook } from '../dist/index.js';
+import { applyVariant, chooseVariant, createClient, createStore, formatPrice, imageSrcSet, imageUrl, StuvGraphError, trackConversion, verifyWebhook } from '../dist/index.js';
 
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 function fake(...replies) {
@@ -80,4 +80,20 @@ test('webhooks are checked for signature and age', async () => {
     assert.equal(await verifyWebhook('{"a":1}', sign(now, '{}'), 'secret'), false);
     assert.equal(await verifyWebhook('{}', sign(now - 1000, '{}'), 'secret'), false);
     assert.equal(await verifyWebhook('{}', null, 'secret'), false);
+});
+
+test('products are read from the store in batches, with the public key', async () => {
+    const { calls, fetch } = fake(reply(200, { items: [{ id: 'a' }] }), reply(200, { items: [{ id: 'z' }] }), reply(401, {}));
+    const store = createStore({ storeKey: 'sck_x', baseUrl: 'https://shop.test/', fetch });
+    assert.deepEqual(await store.products(null), []);
+    assert.equal(calls.length, 0);
+    const ids = Array.from({ length: 51 }, (_, i) => `p${i}`);
+    assert.deepEqual((await store.products([...ids, 'p0'], { next: { revalidate: 60 } })).map((p) => p.id), ['a', 'z']);
+    assert.equal(calls[0].url.origin + calls[0].url.pathname, 'https://shop.test/store/v1/products');
+    assert.equal(calls[0].url.searchParams.get('ids').split(',').length, 50);
+    assert.equal(calls[1].url.searchParams.get('ids'), 'p50');
+    assert.equal(calls[0].headers.get('x-store-key'), 'sck_x');
+    assert.deepEqual(calls[0].init.next, { revalidate: 60 });
+    await assert.rejects(store.products(['p1']), (e) => e instanceof StuvGraphError && e.status === 401);
+    assert.equal(formatPrice(1250, 'USD', 'en-US'), '$12.50');
 });

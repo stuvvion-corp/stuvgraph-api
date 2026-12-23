@@ -153,6 +153,13 @@ Ver `docs/IA.md`. Las propuestas no tocan el contenido hasta que alguien las apl
 ## Plugins del editor
 La sección de ajustes `plugins` guarda `items: [{slug, name, url, description, is_active}]` (máximo 20; `url` https, o `http://localhost` mientras se desarrolla). Studio abre cada uno en un marco aislado junto al editor y le habla con `postMessage`; el protocolo está en el README de `stuvgraph-app`.
 
+## Productos de StuvCommerce `/api/v1/commerce/products`
+La tienda se conecta en `PATCH /settings/integrations` con `stuvcommerce_store_key` (clave pública `sck_…`) y `stuvcommerce_enabled` (Studio › Settings › Store). La dirección de StuvCommerce la fija la plataforma: `STUVCOMMERCE_API_URL`, por defecto `https://shop.stuvvion.com`.
+
+`GET /commerce/products?query=&page=` busca entre los productos a la venta; con `ids=` (máximo 50) devuelve esos, en ese orden. Requiere `entries:read`. Responde 409 si no hay tienda conectada, 422 si StuvCommerce rechaza la clave y 503 si no responde.
+
+Un campo de tipo `product` guarda solo la lista de ids. El sitio lee nombre, precio y existencias directamente de la tienda (`createStore` en el SDK).
+
 ## Lectura pública `/api/v1/public/content/{projectId}`
 Lo publicado de los tipos con `publicRead` se lee **sin clave API**, desde cualquier origen. Se activa por tipo: `PUT /content-types/{apiId}` con `publicRead: true` (o en el panel, Settings › API › Public content). Por defecto ningún tipo es público, y uno que no lo es responde 404.
 

@@ -14,6 +14,8 @@ import org.springframework.transaction.reactive.TransactionalOperator
 import org.springframework.web.reactive.function.client.WebClient
 import org.stuvvion.stuvgraph.access.adapter.output.security.HmacPreviewTokens
 import org.stuvvion.stuvgraph.access.application.PreviewTokens
+import org.stuvvion.stuvgraph.commerce.adapter.output.http.StoreApiCatalog
+import org.stuvvion.stuvgraph.commerce.application.CommerceService
 import org.stuvvion.stuvgraph.content.application.PreviewService
 import org.stuvvion.stuvgraph.mcp.application.McpTools
 import org.stuvvion.stuvgraph.access.adapter.output.persistence.R2dbcApiKeyRepository
@@ -279,6 +281,9 @@ class WiringConfig {
     @Bean fun insightService(content: ContentService, db: DatabaseClient, clock: Clock) = InsightService(content, R2dbcInsightRepository(db), clock)
     @Bean fun backupService(content: ContentService, db: DatabaseClient, settings: SettingsService, codec: StudioCodec, clock: Clock) =
         BackupService(content, R2dbcBackupRepository(db), settings, codec, clock)
+
+    // ---- StuvCommerce: productos de la tienda conectada, para elegirlos dentro del contenido
+    @Bean fun commerceService(settings: SettingsService, @Value("\${stuvgraph.commerce.base-url}") baseUrl: String) = CommerceService(settings, StoreApiCatalog(baseUrl))
 
     // ---- Medios (S3 privado; rol IAM de la instancia). Sin bucket configurado, las rutas de medios responden 503.
     @Bean fun mediaStorage(
