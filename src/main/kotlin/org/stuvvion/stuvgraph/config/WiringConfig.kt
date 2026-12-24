@@ -307,8 +307,8 @@ class WiringConfig {
         LegacyCompatService(content, projects, R2dbcLegacyIndex(db), base)
     @Bean fun assetRepository(db: DatabaseClient): AssetRepository = R2dbcAssetRepository(db)
     @Bean fun mediaService(assets: AssetRepository, storage: MediaStorage, outbox: OutboxRepository, clock: Clock,
-                           @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String) =
-        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L, images = VipsImageTransformer())
+                           @Value("\${stuvgraph.media.max-bytes:}") maxBytes: String, @Value("\${stuvgraph.media.cdn-url:}") cdnUrl: String) =
+        MediaService(assets, storage, outbox, clock, maxBytes.trim().toLongOrNull()?.takeIf { it > 0 } ?: 52_428_800L, images = VipsImageTransformer(), cdnUrl = cdnUrl.trim())
     @Bean fun mediaScheduler(media: MediaService) = MediaScheduler(media)
 
     @Bean fun schedulers(relay: OutboxRelay, content: ContentService, releases: ReleaseService, ledger: AiLedger, usage: UsageReporter) = StuvgraphSchedulers(relay, content, releases, ledger, usage)
