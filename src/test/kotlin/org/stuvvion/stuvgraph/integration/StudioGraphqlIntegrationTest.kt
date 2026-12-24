@@ -90,7 +90,8 @@ class StudioGraphqlIntegrationTest {
     @Test
     @Suppress("UNCHECKED_CAST")
     fun `the public OpenAPI uses the current routes, names its sections and titles every operation`() {
-        val doc = web.get().uri("/v3/api-docs").exchange().expectStatus().isOk.expectBody(Map::class.java).returnResult().responseBody as Map<String, Any>
+        val doc = web.get().uri("/v3/api-docs").header("Origin", "https://studio.example.com").exchange().expectStatus().isOk
+            .expectHeader().valueEquals("Access-Control-Allow-Origin", "*").expectBody(Map::class.java).returnResult().responseBody as Map<String, Any>
         assertEquals("StuvGraph API", (doc["info"] as Map<*, *>)["title"])
         assertEquals(listOf("https://cms.example.com/v2"), (doc["servers"] as List<Map<String, Any>>).map { it["url"] })
         val paths = doc["paths"] as Map<String, Map<String, Map<String, Any>>>
