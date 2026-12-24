@@ -161,9 +161,14 @@ class SecurityConfig {
     }
 
     @Bean @Order(2)
-    fun defaultChain(http: ServerHttpSecurity): SecurityWebFilterChain =
-        http.csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+    fun defaultChain(http: ServerHttpSecurity): SecurityWebFilterChain {
+        // El OpenAPI es público y Studio (otro origen) lo lee desde el navegador para listar los endpoints.
+        val docsCors = CorsConfiguration().apply { allowedOrigins = listOf("*"); allowedMethods = listOf("GET") }
+        val source = UrlBasedCorsConfigurationSource().apply { registerCorsConfiguration("/v3/api-docs/**", docsCors) }
+        return http.csrf { it.disable() }.formLogin { it.disable() }.httpBasic { it.disable() }.logout { it.disable() }
+            .cors { it.configurationSource(source) }
             .authorizeExchange { it.pathMatchers("/actuator/health", "/actuator/health/**").permitAll().pathMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**", "/webjars/**", "/docs/graphql/schema.graphqls").permitAll().anyExchange().denyAll() }.build()
+    }
 
     /**
      * JWT del panel: el de cliente de Management (RS256, JWKS, issuer de Management) o la sesión de Studio emitida
