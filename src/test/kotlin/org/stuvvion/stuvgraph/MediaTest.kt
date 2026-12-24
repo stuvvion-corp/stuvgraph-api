@@ -186,6 +186,17 @@ class MediaTest {
         assertTrue(storage.objects.isEmpty())
     }
 
+    @Test fun `with a CDN only raster images use it, other files keep the signed URL`() = runBlocking<Unit> {
+        val cdn = MediaService(assets, storage, outbox, clock, 1_000_000, cdnUrl = "https://d111.cloudfront.net/")
+        suspend fun upload(name: String, type: String) = cdn.startUpload(editor, name, type, 10, null, null).asset.also {
+            storage.objects[it.storageKey] = StoredObject(10, type); cdn.completeUpload(editor, it.id)
+        }
+        val photo = upload("foto del local.png", "image/png")
+        assertEquals("https://d111.cloudfront.net/" + photo.storageKey.replace(" ", "%20"), cdn.publicDownload(photo.id).toString())
+        assertTrue(cdn.publicDownload(upload("logo.svg", "image/svg+xml").id).toString().contains("inline=false"))
+        assertTrue(cdn.publicDownload(upload("guia.pdf", "application/pdf").id).toString().contains("inline=true"))
+    }
+
     @Test fun `libvips resizes, crops and converts`() = runBlocking<Unit> {
         val vips = VipsImageTransformer()
         org.junit.jupiter.api.Assumptions.assumeTrue(vips.available, "libvips-tools not installed")

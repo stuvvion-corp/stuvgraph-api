@@ -1,6 +1,7 @@
 package org.stuvvion.stuvgraph.media.application
 
 import java.net.URI
+import java.net.URLEncoder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Clock
@@ -86,6 +87,8 @@ class MediaService(
     private val uploadTtl: Duration = Duration.ofMinutes(10),
     private val downloadTtl: Duration = Duration.ofHours(1),
     private val images: ImageTransformer? = null,
+    /** Raíz de la CDN delante del bucket (p. ej. https://d111.cloudfront.net); vacía = URLs prefirmadas de S3. */
+    private val cdnUrl: String = "",
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     /** Transformar consume CPU y memoria del servidor: de una en una (unos 65 MB por imagen). */
@@ -164,7 +167,7 @@ class MediaService(
         val a = assets.findReady(id) ?: throw NotFoundException("media")
         val v = variant(a.mimeType) ?: return download(a)
         val key = variantKey(a, v) ?: return download(a)
-        return storage.presignDownload(key, a.fileName.substringBeforeLast('.') + "." + v.format.extension, v.format.mimeType, true, downloadTtl)
+        return cdn(key, v.format.mimeType) ?: storage.presignDownload(key, a.fileName.substringBeforeLast('.') + "." + v.format.extension, v.format.mimeType, true, downloadTtl)
     }
 
     /** Imagen lista para el modelo de visión: reducida a 1080 px, y nunca mayor de `maxBytes`. */
@@ -216,7 +219,12 @@ class MediaService(
         return download(assets.findReadyByLegacyId(legacyId)?.takeIf { MediaPolicy.matchesLegacyPath(it.fileName, path) } ?: throw NotFoundException("media"))
     }
 
-    private fun download(a: Asset): URI =
+    /** Solo imágenes de mapa de bits: lo demás necesita el `Content-Disposition` que pone la URL prefirmada (un SVG no debe abrirse en el navegador). */
+    private fun cdn(key: String, mimeType: String): URI? =
+        if (cdnUrl.isBlank() || !mimeType.startsWith("image/") || !MediaPolicy.inline(mimeType)) null
+        else URI.create(cdnUrl.trimEnd('/') + "/" + key.split('/').joinToString("/") { URLEncoder.encode(it, Charsets.UTF_8).replace("+", "%20") })
+
+    private fun download(a: Asset): URI = cdn(a.storageKey, a.mimeType) ?:
         storage.presignDownload(a.storageKey, a.fileName, a.mimeType, MediaPolicy.inline(a.mimeType), downloadTtl)
 
     /** Limpia reservas sin confirmar (más de 1 día). */
